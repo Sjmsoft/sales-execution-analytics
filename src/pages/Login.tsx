@@ -20,18 +20,27 @@ import {
   Zap,
   MessageSquare,
   Phone,
+  Fingerprint,
 } from "lucide-react";
 import { signIn } from "../services/authService";
+import {
+  isBiometricSupported,
+  signInWithBiometrics,
+  getStoredBiometricCredentials,
+} from "../services/biometricAuthService";
 import {
   sendPasswordResetEmail,
   clearPasswordResetRequirement,
   changeUserPassword,
+  getAdminSupportWhatsAppPhone,
 } from "../services/userManagementService";
+import { useAuth } from "../context/AuthContext";
 import { supabase } from "../lib/supabase";
 import "./Login.css";
 import BrandLogo3D from "../components/brand/BrandLogo3D";
 
 export default function Login() {
+  const { isPasswordRecovery, clearPasswordRecovery } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -39,6 +48,9 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [capsLockActive, setCapsLockActive] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricEnrolledCount, setBiometricEnrolledCount] = useState(0);
+  const [biometricLoading, setBiometricLoading] = useState(false);
 
   // Forgot password modal state
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
@@ -71,6 +83,11 @@ export default function Login() {
       // Ignore localStorage errors
     }
 
+    void isBiometricSupported().then((supported) => {
+      setBiometricAvailable(supported);
+      setBiometricEnrolledCount(getStoredBiometricCredentials().length);
+    });
+
     const { data: authListener } = supabase.auth.onAuthStateChange((event: string) => {
       if (event === "PASSWORD_RECOVERY") {
         setRecoveryModalOpen(true);
@@ -81,6 +98,12 @@ export default function Login() {
       authListener.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (isPasswordRecovery) {
+      setRecoveryModalOpen(true);
+    }
+  }, [isPasswordRecovery]);
 
   // Handle password keydown to detect caps lock
   function handlePasswordKeyUp(e: KeyboardEvent<HTMLInputElement>) {
@@ -135,6 +158,33 @@ export default function Login() {
     }
   }
 
+  async function handleBiometricLogin() {
+    setError("");
+    setBiometricLoading(true);
+    try {
+      const res = await signInWithBiometrics(email.trim() || undefined);
+      if (!res.success) {
+        setError(res.message);
+        return;
+      }
+      sessionStorage.setItem(
+        "login-success",
+        JSON.stringify({
+          email: res.email || email,
+          signedInAt: new Date().toISOString(),
+        })
+      );
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Fingerprint authentication could not be completed."
+      );
+    } finally {
+      setBiometricLoading(false);
+    }
+  }
+
   async function handleSendResetLink(e: FormEvent) {
     e.preventDefault();
     if (!forgotEmail.trim()) {
@@ -168,27 +218,31 @@ export default function Login() {
     }
   }
 
-  function handleRequestWhatsAppReset() {
+  async function handleRequestWhatsAppReset() {
     if (!forgotEmail.trim()) {
       setForgotStatus({ type: "error", msg: "Please enter your registered staff email address first." });
       return;
     }
+    const adminPhone = await getAdminSupportWhatsAppPhone();
     const text = encodeURIComponent(
       `Hello Admin,\n\nI need a password reset for my Pen Edge Sales Execution account.\n• Staff Email: ${forgotEmail.trim()}${
         forgotPhone.trim() ? `\n• My Phone / WhatsApp: ${forgotPhone.trim()}` : ""
       }\n\nPlease reset my password and send the temporary password to my email or WhatsApp.`
     );
-    window.open(`https://wa.me/?text=${text}`, "_blank", "noopener,noreferrer");
+    const targetUrl = adminPhone
+      ? `https://wa.me/${adminPhone}?text=${text}`
+      : `https://wa.me/?text=${text}`;
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
     setForgotStatus({
       type: "success",
-      msg: "Opened WhatsApp with your password reset request ready to send to your Administrator.",
+      msg: "Opened WhatsApp directly to your System Administrator with your password reset request.",
     });
   }
 
   async function handleCompleteRecoveryPassword(e: FormEvent) {
     e.preventDefault();
-    if (recoveryNewPassword.trim().length < 6) {
-      setRecoveryStatus({ type: "error", msg: "New password must be at least 6 characters long." });
+    if (recoveryNewPassword.trim().length < 8) {
+      setRecoveryStatus({ type: "error", msg: "New password must be at least 8 characters long." });
       return;
     }
     if (recoveryNewPassword !== recoveryConfirmPassword) {
@@ -202,25 +256,31 @@ export default function Login() {
       const { data, error: updateErr } = await supabase.auth.updateUser({
         password: recoveryNewPassword.trim(),
       });
-      const resolvedEmail = data?.user?.email || email.trim() || forgotEmail.trim();
-      if (resolvedEmail) {
-        await changeUserPassword({
-          email: resolvedEmail,
-          newPassword: recoveryNewPassword.trim(),
-        });
-        await clearPasswordResetRequirement(resolvedEmail);
-      } else if (updateErr) {
-        throw updateErr;
+      if (updateErr || !data?.user?.email) {
+        throw (
+          updateErr ||
+          new Error(
+            "Your password reset link has expired or is invalid. Please request a fresh reset link."
+          )
+        );
       }
+      const resolvedEmail = data.user.email;
+      await changeUserPassword({
+        email: resolvedEmail,
+        newPassword: recoveryNewPassword.trim(),
+      });
+      await clearPasswordResetRequirement(resolvedEmail);
+
       setRecoveryStatus({
         type: "success",
-        msg: "Your password has been updated! You can now sign in with your new password.",
+        msg: "Your password has been updated! Redirecting you to the portal...",
       });
       setPassword(recoveryNewPassword.trim());
       setTimeout(() => {
+        clearPasswordRecovery();
         setRecoveryModalOpen(false);
         window.history.replaceState({}, document.title, "/login");
-      }, 1600);
+      }, 1400);
     } catch (err: unknown) {
       setRecoveryStatus({
         type: "error",
@@ -494,7 +554,7 @@ export default function Login() {
             <button
               type="submit"
               className="pen-submit-btn"
-              disabled={loading}
+              disabled={loading || biometricLoading}
               id="login-submit-btn"
             >
               {loading ? (
@@ -509,6 +569,56 @@ export default function Login() {
                 </>
               )}
             </button>
+
+            {/* Fingerprint / Biometric Login Button */}
+            {biometricAvailable && (
+              <button
+                type="button"
+                onClick={() => void handleBiometricLogin()}
+                disabled={loading || biometricLoading}
+                id="biometric-login-btn"
+                style={{
+                  width: "100%",
+                  height: 46,
+                  marginTop: 10,
+                  borderRadius: 11,
+                  border:
+                    biometricEnrolledCount > 0
+                      ? "1px solid rgba(16, 185, 129, 0.55)"
+                      : "1px solid rgba(148, 163, 184, 0.3)",
+                  background:
+                    biometricEnrolledCount > 0
+                      ? "rgba(16, 185, 129, 0.14)"
+                      : "rgba(15, 23, 42, 0.45)",
+                  color: biometricEnrolledCount > 0 ? "#6ee7b7" : "#e2e8f0",
+                  fontSize: 13.5,
+                  fontWeight: 700,
+                  cursor: loading || biometricLoading ? "not-allowed" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 9,
+                  transition: "all 0.18s ease",
+                }}
+                title="Sign in using your device fingerprint, Face ID, Touch ID, or Windows Hello"
+              >
+                {biometricLoading ? (
+                  <>
+                    <Loader2 className="animate-spin" size={18} />
+                    <span>Waiting for Fingerprint...</span>
+                  </>
+                ) : (
+                  <>
+                    <Fingerprint size={19} style={{ color: "#10b981" }} />
+                    <span>
+                      {biometricEnrolledCount > 0
+                        ? "Sign In with Fingerprint"
+                        : "Use Fingerprint / Passkey"}
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
           </form>
 
           {/* Card Footer */}
@@ -626,28 +736,32 @@ export default function Login() {
                 </div>
               </div>
 
-              <div className="pen-modal-actions" style={{ flexWrap: "wrap", gap: 8 }}>
+              <div className="pen-modal-actions" style={{ flexWrap: "wrap", gap: 10 }}>
                 <button
                   type="button"
                   className="pen-modal-cancel"
                   onClick={() => setForgotModalOpen(false)}
                   disabled={forgotLoading}
+                  style={{ flex: "0 0 auto", padding: "0 16px" }}
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={handleRequestWhatsAppReset}
+                  onClick={() => void handleRequestWhatsAppReset()}
                   disabled={forgotLoading || !forgotEmail.trim()}
                   style={{
+                    flex: "1 1 auto",
+                    height: 42,
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
                     gap: 6,
-                    padding: "10px 14px",
+                    padding: "0 14px",
                     borderRadius: 10,
                     fontSize: "0.82rem",
                     fontWeight: 700,
+                    whiteSpace: "nowrap",
                     background: "rgba(22, 163, 74, 0.18)",
                     color: "#4ade80",
                     border: "1px solid rgba(34, 197, 94, 0.4)",
@@ -662,6 +776,7 @@ export default function Login() {
                   type="submit"
                   className="pen-modal-submit"
                   disabled={forgotLoading || !forgotEmail.trim()}
+                  style={{ flex: "1 1 auto", padding: "0 16px", whiteSpace: "nowrap" }}
                 >
                   {forgotLoading ? (
                     <>
@@ -671,7 +786,7 @@ export default function Login() {
                   ) : (
                     <>
                       <Mail size={15} />
-                      <span>Send Email Reset Link</span>
+                      <span>Send Reset Link</span>
                     </>
                   )}
                 </button>

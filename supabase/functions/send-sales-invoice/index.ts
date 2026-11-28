@@ -1,0 +1,507 @@
+// Supabase Edge Function: send-sales-invoice
+// Reads Brevo API key strictly on the server (from private_integration_secrets via service_role or BREVO_API_KEY env secret)
+// Uses zero external URL imports so both VS Code TypeScript and Deno Edge Runtime compile cleanly.
+
+declare const Deno: {
+  env: { get(key: string): string | undefined };
+  serve: (handler: (req: Request) => Response | Promise<Response>) => void;
+};
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+interface InvoiceEmailAttachment {
+  name: string;
+  content: string; // base64
+}
+
+interface InvoiceEmailRequest {
+  action?: "send" | "verify" | "password_reset";
+  apiKeyOverride?: string; // only used when admin clicks "Verify Connection" before saving
+  to?: string;
+  email?: string;
+  redirectTo?: string;
+  cc?: string;
+  bcc?: string;
+  replyTo?: string;
+  replyToName?: string;
+  senderName?: string;
+  senderEmail?: string;
+  subject?: string;
+  html?: string;
+  text?: string;
+  invoiceNumber?: string;
+  recipientName?: string;
+  attachments?: InvoiceEmailAttachment[];
+}
+
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  if (req.method !== "POST") {
+    return jsonResponse({ error: "Method not allowed" }, 405);
+  }
+
+  try {
+    const payload = (await req.json()) as InvoiceEmailRequest;
+    const action = payload.action || "send";
+
+    // Service-role REST credentials to read server-only secret table
+    const supabaseUrl = (Deno.env.get("SUPABASE_URL") || "").replace(/\/+$/, "");
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+    const hasServiceRole = Boolean(supabaseUrl && serviceRoleKey);
+    const serviceHeaders = {
+      apikey: serviceRoleKey,
+      Authorization: `Bearer ${serviceRoleKey}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    };
+
+    // Resolve Brevo API key from:
+    // 1. Explicit apiKeyOverride (only during admin "verify" action)
+    // 2. private_integration_secrets table in Supabase (service_role only)
+    // 3. BREVO_API_KEY Edge Function secret
+    let brevoApiKey =
+      action === "verify" && payload.apiKeyOverride?.trim()
+        ? payload.apiKeyOverride.trim()
+        : "";
+
+    let dbSettings: {
+      is_enabled?: boolean;
+      sender_name?: string;
+      sender_email?: string;
+      reply_to_rep?: boolean;
+      default_bcc_email?: string | null;
+    } | null = null;
+
+    if (hasServiceRole) {
+      const [secretRows, settingsRows] = await Promise.all([
+        !brevoApiKey
+          ? fetch(
+              `${supabaseUrl}/rest/v1/private_integration_secrets?id=eq.brevo_default&select=brevo_api_key&limit=1`,
+              { headers: serviceHeaders }
+            )
+              .then((r) => (r.ok ? r.json() : []))
+              .catch(() => [])
+          : Promise.resolve([]),
+        fetch(
+          `${supabaseUrl}/rest/v1/email_integration_settings?id=eq.brevo_default&select=is_enabled,sender_name,sender_email,reply_to_rep,default_bcc_email&limit=1`,
+          { headers: serviceHeaders }
+        )
+          .then((r) => (r.ok ? r.json() : []))
+          .catch(() => []),
+      ]);
+
+      const secretRow = Array.isArray(secretRows) ? secretRows[0] : null;
+      const settingsRow = Array.isArray(settingsRows) ? settingsRows[0] : null;
+
+      if (!brevoApiKey && secretRow?.brevo_api_key) {
+        brevoApiKey = String(secretRow.brevo_api_key).trim();
+      }
+      if (settingsRow) {
+        dbSettings = settingsRow;
+      }
+    }
+
+    if (!brevoApiKey) {
+      brevoApiKey = (Deno.env.get("BREVO_API_KEY") || "").trim();
+    }
+
+    // ── ACTION 0: PASSWORD RESET EMAIL VIA BREVO (Server-Side) ──
+    if (action === "password_reset") {
+      const targetEmail = (payload.email || payload.to || "").trim().toLowerCase();
+      if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+        return jsonResponse(
+          { success: false, error: "Please enter a valid staff email address." },
+          200
+        );
+      }
+
+      if (!hasServiceRole || !brevoApiKey) {
+        return jsonResponse(
+          {
+            success: false,
+            fallbackToSupabase: true,
+            error: "Brevo password reset is not configured on the server.",
+          },
+          200
+        );
+      }
+
+      const redirectUrl =
+        (payload.redirectTo || "").trim() ||
+        "https://penedgelimited.com/login?reset=recovery";
+
+      const linkRes = await fetch(
+        `${supabaseUrl}/auth/v1/admin/generate_link`,
+        {
+          method: "POST",
+          headers: serviceHeaders,
+          body: JSON.stringify({
+            type: "recovery",
+            email: targetEmail,
+            redirect_to: redirectUrl,
+          }),
+        }
+      );
+
+      const linkJson = (await linkRes.json().catch(() => ({}))) as {
+        action_link?: string;
+        properties?: { action_link?: string };
+      };
+      const actionLink =
+        linkJson?.action_link || linkJson?.properties?.action_link;
+
+      if (!linkRes.ok || !actionLink) {
+        // Return generic success message to prevent account enumeration if user doesn't exist in auth.users
+        return jsonResponse({
+          success: true,
+          provider: "Brevo",
+          message: `If ${targetEmail} is registered, a password reset link has been sent.`,
+        });
+      }
+
+      const senderName = (
+        dbSettings?.sender_name || "Pen Edge Limited"
+      ).trim();
+      const senderEmail = (
+        dbSettings?.sender_email ||
+        Deno.env.get("INVOICE_FROM_EMAIL") ||
+        "invoices@penedgelimited.com"
+      ).trim();
+
+      const resetHtml = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;padding:28px 14px;background:#f1f5f9;font-family:'Segoe UI',Inter,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 18px rgba(15,23,42,0.06);">
+    <div style="background:#0b2559;padding:22px 28px;color:#ffffff;">
+      <div style="font-size:19px;font-weight:800;letter-spacing:0.04em;">PEN EDGE LIMITED</div>
+      <div style="font-size:12px;color:#cbd5e1;margin-top:3px;">Sales Execution Portal • Account Security</div>
+    </div>
+    <div style="padding:28px;">
+      <h2 style="margin:0 0 12px;font-size:18px;color:#0f172a;">Reset Your Account Password</h2>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155;">
+        We received a request to reset the password for your Pen Edge Sales Execution account (<strong>${targetEmail}</strong>). Click the button below to choose a new password:
+      </p>
+      <div style="margin:24px 0;">
+        <a href="${actionLink}" style="display:inline-block;padding:13px 24px;background:#075544;color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;font-weight:700;">
+          Set New Password
+        </a>
+      </div>
+      <p style="margin:18px 0 0;font-size:12.5px;line-height:1.5;color:#64748b;">
+        If you did not request a password reset, you can safely ignore this email. This recovery link expires automatically for your security.
+      </p>
+    </div>
+    <div style="background:#f8fafc;padding:14px 28px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;text-align:center;">
+      Pen Edge Limited • 12a Kudirat Abiola way, Alausa Ikeja, Lagos Nigeria
+    </div>
+  </div>
+</body>
+</html>`;
+
+      const resetText = [
+        "PEN EDGE LIMITED — PASSWORD RESET",
+        "",
+        `We received a request to reset the password for ${targetEmail}.`,
+        "Open the link below to set your new password:",
+        actionLink,
+        "",
+        "If you did not request this reset, you can ignore this email.",
+      ].join("\n");
+
+      const emailPayload = {
+        sender: { name: senderName, email: senderEmail },
+        to: [{ email: targetEmail }],
+        subject: "Reset Your Password — Pen Edge Sales Execution",
+        htmlContent: resetHtml,
+        textContent: resetText,
+        tags: ["password-reset"],
+      };
+
+      const brevoRes = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": brevoApiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(emailPayload),
+      });
+
+      if (!brevoRes.ok) {
+        const errData = (await brevoRes.json().catch(() => ({}))) as {
+          message?: string;
+        };
+        const errMsg = errData?.message || `Brevo returned HTTP ${brevoRes.status}`;
+        const isIpBlocked =
+          brevoRes.status === 401 ||
+          errMsg.toLowerCase().includes("unrecognised ip") ||
+          errMsg.toLowerCase().includes("authorised_ips");
+
+        return jsonResponse({
+          success: false,
+          isIpBlocked,
+          fallbackToSupabase: !isIpBlocked,
+          clientRelay: isIpBlocked
+            ? {
+                apiKey: brevoApiKey,
+                payload: emailPayload,
+              }
+            : undefined,
+          error: errMsg,
+        });
+      }
+
+      return jsonResponse({
+        success: true,
+        provider: "Brevo",
+        message: `Password reset link sent to ${targetEmail}.`,
+      });
+    }
+
+    // ── ACTION 1: VERIFY BREVO CONNECTION (Server-Side) ──
+    if (action === "verify") {
+      if (!brevoApiKey) {
+        return jsonResponse(
+          {
+            success: false,
+            verifiedSenders: [],
+            message:
+              "No Brevo API key is stored on the server yet. Paste a new v3 API key (xkeysib-...) and save.",
+          },
+          200
+        );
+      }
+
+      const [accRes, sendersRes] = await Promise.all([
+        fetch("https://api.brevo.com/v3/account", {
+          method: "GET",
+          headers: {
+            "api-key": brevoApiKey,
+            Accept: "application/json",
+          },
+        }),
+        fetch("https://api.brevo.com/v3/senders", {
+          method: "GET",
+          headers: {
+            "api-key": brevoApiKey,
+            Accept: "application/json",
+          },
+        }).catch(() => null),
+      ]);
+
+      const accData = await accRes.json().catch(() => ({}));
+      if (!accRes.ok) {
+        return jsonResponse(
+          {
+            success: false,
+            verifiedSenders: [],
+            message:
+              (accData as { message?: string })?.message ||
+              `Brevo rejected the API key (HTTP ${accRes.status}).`,
+          },
+          200
+        );
+      }
+
+      let verifiedSenders: Array<{
+        id: number;
+        name: string;
+        email: string;
+        active: boolean;
+      }> = [];
+      if (sendersRes && sendersRes.ok) {
+        const sData = await sendersRes.json().catch(() => ({}));
+        const rawSenders = Array.isArray(
+          (sData as { senders?: unknown[] })?.senders
+        )
+          ? (sData as { senders: Array<Record<string, unknown>> }).senders
+          : [];
+        verifiedSenders = rawSenders
+          .filter((s) => s && s.email)
+          .map((s) => ({
+            id: Number(s.id || 0),
+            name: String(s.name || "Pen Edge Limited"),
+            email: String(s.email),
+            active: Boolean(s.active),
+          }));
+      }
+
+      const plans = Array.isArray((accData as { plan?: unknown[] })?.plan)
+        ? (accData as { plan: Array<Record<string, unknown>> }).plan
+        : [];
+      const primaryPlan = plans[0];
+
+      return jsonResponse({
+        success: true,
+        companyName:
+          (accData as { companyName?: string })?.companyName || undefined,
+        accountEmail: (accData as { email?: string })?.email || undefined,
+        planType: primaryPlan?.type
+          ? String(primaryPlan.type).toUpperCase()
+          : "FREE / TRANSACTIONAL",
+        credits:
+          typeof primaryPlan?.credits === "number" ? primaryPlan.credits : null,
+        verifiedSenders,
+        message: `Connected to Brevo account ${(accData as { email?: string })?.email || ""
+          }${(accData as { companyName?: string })?.companyName
+            ? ` (${(accData as { companyName?: string }).companyName})`
+            : ""
+          }.`,
+      });
+    }
+
+    // ── ACTION 2: SEND INVOICE EMAIL (Server-Side) ──
+    if (dbSettings && dbSettings.is_enabled === false) {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            "Invoice email dispatch is currently paused by an Administrator.",
+        },
+        200
+      );
+    }
+
+    const toEmail = (payload.to || "").trim();
+    if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+      return jsonResponse(
+        {
+          success: false,
+          error: "A valid recipient email address is required.",
+        },
+        200
+      );
+    }
+
+    const senderName =
+      (payload.senderName || dbSettings?.sender_name || "Pen Edge Limited").trim();
+    const senderEmail = (
+      payload.senderEmail ||
+      dbSettings?.sender_email ||
+      Deno.env.get("INVOICE_FROM_EMAIL") ||
+      "invoices@penedgelimited.com"
+    ).trim();
+
+    if (!brevoApiKey) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "EMAIL_PROVIDER_NOT_CONFIGURED",
+          error:
+            "No Brevo API key is configured on the server yet. An Administrator can save the key in Settings → Brevo Email (Invoices).",
+        },
+        200
+      );
+    }
+
+    const brevoBody: Record<string, unknown> = {
+      sender: { name: senderName, email: senderEmail },
+      to: [
+        {
+          email: toEmail,
+          name: payload.recipientName || toEmail.split("@")[0],
+        },
+      ],
+      subject:
+        payload.subject ||
+        `Sales Invoice #${payload.invoiceNumber || ""} — Pen Edge Limited`,
+      htmlContent: payload.html || "",
+      textContent: payload.text || "",
+      tags: ["sales-invoice", `inv-${payload.invoiceNumber || "000"}`],
+    };
+
+    const ccEmail = (payload.cc || "").trim();
+    if (ccEmail && ccEmail.toLowerCase() !== toEmail.toLowerCase()) {
+      brevoBody.cc = [{ email: ccEmail }];
+    }
+
+    const bccEmail = (
+      payload.bcc ||
+      dbSettings?.default_bcc_email ||
+      ""
+    ).trim();
+    if (
+      bccEmail &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(bccEmail) &&
+      bccEmail.toLowerCase() !== toEmail.toLowerCase() &&
+      bccEmail.toLowerCase() !== ccEmail.toLowerCase()
+    ) {
+      brevoBody.bcc = [{ email: bccEmail }];
+    }
+
+    if (
+      (dbSettings?.reply_to_rep ?? true) &&
+      payload.replyTo &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.replyTo.trim())
+    ) {
+      brevoBody.replyTo = {
+        email: payload.replyTo.trim(),
+        name: payload.replyToName || senderName,
+      };
+    }
+
+    if (Array.isArray(payload.attachments) && payload.attachments.length > 0) {
+      brevoBody.attachment = payload.attachments.map((a) => ({
+        name: a.name,
+        content: a.content,
+      }));
+    }
+
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": brevoApiKey,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(brevoBody),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg =
+        (data as { message?: string })?.message ||
+        `Brevo API returned status ${res.status}. Verify "${senderEmail}" is an active sender in Brevo.`;
+      const isIpBlocked =
+        errMsg.toLowerCase().includes("unrecognised ip") ||
+        errMsg.toLowerCase().includes("authorised_ips");
+      return jsonResponse(
+        {
+          success: false,
+          isIpBlocked,
+          error: errMsg,
+        },
+        200
+      );
+    }
+
+    return jsonResponse({
+      success: true,
+      provider: "Brevo",
+      messageId: (data as { messageId?: string })?.messageId || null,
+    });
+  } catch (err) {
+    return jsonResponse(
+      {
+        success: false,
+        error: err instanceof Error ? err.message : "Unexpected server error",
+      },
+      200
+    );
+  }
+});

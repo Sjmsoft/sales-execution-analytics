@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { addNotification } from "../services/notificationService";
 import { useUserLocation, type UserLiveLocation } from "../hooks/useUserLocation";
 import { getOutlets, type Outlet } from "../services/referenceService";
 import {
@@ -940,6 +941,22 @@ export default function CheckIn() {
       });
       setElapsed(0);
       setPageStatus("checked-in");
+
+      addNotification({
+        title:
+          selectedVisitType === "attendance"
+            ? `📍 Daily Shift Check-In Verified`
+            : `🏪 Outlet Visit Check-In: ${selectedOutlet.name}`,
+        message: `GPS verified at ${selectedOutlet.name} (${finalCoords.distanceMeters ?? 0}m from perimeter).`,
+        type: selectedVisitType === "attendance" ? "attendance" : "visit",
+        priority: "normal",
+        sender: staff.name || "Field GPS Engine",
+        senderId: staff.id,
+        recipientId: staff.id,
+        link: "/visits",
+        actionLabel: "View Visits History",
+        category: selectedVisitType === "attendance" ? "ATTENDANCE" : "VISIT",
+      });
     } catch (err: unknown) {
       setPageStatus("idle");
       setActionError(toErrorMessage(err, "Unable to complete check-in. Please try again."));

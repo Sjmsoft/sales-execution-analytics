@@ -42,7 +42,16 @@ import {
   RefreshCw,
   Copy,
   History,
+  Fingerprint,
 } from "lucide-react";
+import {
+  isBiometricSupported,
+  detectDeviceFriendlyName,
+  getBiometricCredentialsForEmail,
+  registerBiometricLogin,
+  removeBiometricCredential,
+  type EnrolledBiometricCredential,
+} from "../services/biometricAuthService";
 import { useAppearance, THEME_COLOR_OPTIONS } from "../hooks/useAppearance";
 import { useAuth } from "../context/AuthContext";
 import { isAdminRole } from "../services/dataScopeService";
@@ -51,6 +60,7 @@ import {
   sendPasswordResetEmail,
   getPasswordResetRecord,
   changeUserPassword,
+  verifyCurrentUserPassword,
 } from "../services/userManagementService";
 import { UserManagementSection } from "./settings/UserManagementSection";
 import { DrinksAndProductsSection } from "./settings/DrinksAndProductsSection";
@@ -62,6 +72,7 @@ import { PaymentMethodsSection } from "./settings/PaymentMethodsSection";
 import { VisitOutcomesSection } from "./settings/VisitOutcomesSection";
 import { GeofencingSection } from "./settings/GeofencingSection";
 import { CommunicationsSection } from "./settings/CommunicationsSection";
+import { BrevoEmailSection } from "./settings/BrevoEmailSection";
 import { SettingsSkeleton } from "../components/ui/Skeleton";
 import {
   getNotifications,
@@ -92,7 +103,8 @@ type TabId =
   | "paymentMethods"
   | "visitOutcomes"
   | "geofencing"
-  | "communications";
+  | "communications"
+  | "brevoEmail";
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 
@@ -136,6 +148,7 @@ const TAB_LABELS: Record<TabId, string> = {
   regions: "Regions",
   geofencing: "Geofencing & Integrations",
   communications: "Communications & Calls",
+  brevoEmail: "Brevo Email (Invoices)",
   users: "User Management",
   roles: "Role Management",
 };
@@ -348,7 +361,7 @@ export default function Settings() {
   useEffect(() => {
     const group1 = ["profile", "security", "notifications", "appearance", "regional", "privacy"];
     const group2 = ["drinksAndProducts", "pricingHistory", "outletTypes", "paymentMethods", "visitOutcomes", "regions"];
-    const group3 = ["geofencing", "communications"];
+    const group3 = ["geofencing", "communications", "brevoEmail"];
     const group4 = ["users", "roles"];
 
     if (group1.includes(activeTab) && collapsedGroups.account) {
@@ -423,9 +436,60 @@ export default function Settings() {
   const [sendingResetEmail, setSendingResetEmail] = useState(false);
   const [pwResetRecord, setPwResetRecord] = useState(() => getPasswordResetRecord(user?.email));
 
+  // Biometric / Fingerprint Login state
+  const [bioSupported, setBioSupported] = useState(false);
+  const [bioCredentials, setBioCredentials] = useState<EnrolledBiometricCredential[]>([]);
+  const [bioDeviceName, setBioDeviceName] = useState(() => detectDeviceFriendlyName());
+  const [bioAuthPassword, setBioAuthPassword] = useState("");
+  const [bioEnrolling, setBioEnrolling] = useState(false);
+  const [bioStatus, setBioStatus] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
+
   useEffect(() => {
     setPwResetRecord(getPasswordResetRecord(user?.email));
-  }, [user?.email]);
+    const targetEmail = user?.email || staff?.email;
+    setBioCredentials(getBiometricCredentialsForEmail(targetEmail));
+    void isBiometricSupported().then(setBioSupported);
+  }, [user?.email, staff?.email]);
+
+  async function handleEnrollFingerprint() {
+    const targetEmail = user?.email || staff?.email || "";
+    setBioStatus(null);
+    if (!bioAuthPassword) {
+      setBioStatus({
+        type: "err",
+        msg: "Enter your current password once to authorize fingerprint login on this device.",
+      });
+      return;
+    }
+    setBioEnrolling(true);
+    try {
+      const res = await registerBiometricLogin({
+        email: targetEmail,
+        staffName: staff?.name || targetEmail,
+        passwordForVault: bioAuthPassword,
+        friendlyName: bioDeviceName,
+      });
+      if (res.success) {
+        setBioAuthPassword("");
+        setBioCredentials(getBiometricCredentialsForEmail(targetEmail));
+        setBioStatus({ type: "ok", msg: res.message });
+      } else {
+        setBioStatus({ type: "err", msg: res.message });
+      }
+    } finally {
+      setBioEnrolling(false);
+    }
+  }
+
+  function handleRemoveFingerprint(credId: string) {
+    removeBiometricCredential(credId);
+    const targetEmail = user?.email || staff?.email;
+    setBioCredentials(getBiometricCredentialsForEmail(targetEmail));
+    setBioStatus({
+      type: "ok",
+      msg: "Fingerprint login removed from this device.",
+    });
+  }
 
   const isSecurityDirty = Boolean(currentPw || newPw || confirmPw);
 
@@ -476,8 +540,8 @@ export default function Settings() {
 
   async function savePassword() {
     setPwError("");
-    if (!newPw || newPw.trim().length < 6) {
-      setPwError("New password must be at least 6 characters.");
+    if (!newPw || newPw.trim().length < 8) {
+      setPwError("New password must be at least 8 characters.");
       return;
     }
     if (newPw !== confirmPw) {
@@ -506,6 +570,7 @@ export default function Settings() {
       }
 
       setPwResetRecord(getPasswordResetRecord(targetEmail));
+      await refreshStaff();
       setCurrentPw("");
       setNewPw("");
       setConfirmPw("");
@@ -659,6 +724,78 @@ export default function Settings() {
       // ignore
     }
   }, [shareAnalytics, sessionTimeout]);
+
+  /* ── Admin Password Security Gate for Integrations & Tracking ── */
+  const INTEGRATIONS_UNLOCK_KEY = "penedge_integrations_unlocked_v1";
+  const INTEGRATIONS_UNLOCK_TTL_MS = 15 * 60 * 1000; // 15-minute secure vault window
+  const integrationTabs: TabId[] = ["brevoEmail", "geofencing", "communications"];
+
+  const [integrationsUnlocked, setIntegrationsUnlocked] = useState<boolean>(() => {
+    try {
+      const raw = sessionStorage.getItem(INTEGRATIONS_UNLOCK_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      return (
+        parsed?.unlocked === true &&
+        typeof parsed?.expiresAt === "number" &&
+        Date.now() < parsed.expiresAt
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [vaultPassword, setVaultPassword] = useState("");
+  const [showVaultPassword, setShowVaultPassword] = useState(false);
+  const [vaultVerifying, setVaultVerifying] = useState(false);
+  const [vaultError, setVaultError] = useState("");
+
+  async function handleUnlockIntegrations(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    setVaultError("");
+    if (!isAdmin) {
+      setVaultError("Restricted: Only Administrator accounts are authorized to access Integrations & Tracking.");
+      return;
+    }
+    const adminEmail = user?.email || staff?.email || "";
+    if (!adminEmail) {
+      setVaultError("Unable to verify administrator email address.");
+      return;
+    }
+    if (!vaultPassword.trim()) {
+      setVaultError("Please enter your administrator password to unlock this section.");
+      return;
+    }
+
+    setVaultVerifying(true);
+    try {
+      const res = await verifyCurrentUserPassword(adminEmail, vaultPassword);
+      if (!res.success) {
+        setVaultError(res.message);
+        return;
+      }
+      const expiresAt = Date.now() + INTEGRATIONS_UNLOCK_TTL_MS;
+      try {
+        sessionStorage.setItem(
+          INTEGRATIONS_UNLOCK_KEY,
+          JSON.stringify({ unlocked: true, email: adminEmail, expiresAt })
+        );
+      } catch {}
+      setVaultPassword("");
+      setShowVaultPassword(false);
+      setIntegrationsUnlocked(true);
+    } finally {
+      setVaultVerifying(false);
+    }
+  }
+
+  function handleLockIntegrations() {
+    try {
+      sessionStorage.removeItem(INTEGRATIONS_UNLOCK_KEY);
+    } catch {}
+    setIntegrationsUnlocked(false);
+    setVaultPassword("");
+    setVaultError("");
+  }
 
   if (authLoading) {
     return (
@@ -828,6 +965,7 @@ export default function Settings() {
               )}
               {(!collapsedGroups.integrations || menuSidebarCollapsed) && (
                 <div className="settings-sidebar-group-items">
+                  <SubnavButton id="brevoEmail" icon={Mail} label="Brevo Email (Invoices)" active={activeTab === "brevoEmail"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
                   <SubnavButton id="geofencing" icon={Compass} label="Geofencing & Integrations" active={activeTab === "geofencing"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
                   <SubnavButton id="communications" icon={MessageSquare} label="Communications & Calls" active={activeTab === "communications"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
                 </div>
@@ -864,7 +1002,7 @@ export default function Settings() {
           )}
         </aside>
 
-        <main className={`settings-content ${activeTab === "users" || activeTab === "drinksAndProducts" || activeTab === "roles" || activeTab === "regions" || activeTab === "outletTypes" || activeTab === "paymentMethods" || activeTab === "visitOutcomes" || activeTab === "geofencing" || activeTab === "communications" ? "settings-content--bare" : ""}`}>
+        <main className={`settings-content ${activeTab === "users" || activeTab === "drinksAndProducts" || activeTab === "roles" || activeTab === "regions" || activeTab === "outletTypes" || activeTab === "paymentMethods" || activeTab === "visitOutcomes" || activeTab === "geofencing" || activeTab === "communications" || activeTab === "brevoEmail" ? "settings-content--bare" : ""}`}>
           {/* ── Profile ── */}
           {activeTab === "profile" && (
             <div className="settings-section-content">
@@ -1165,7 +1303,7 @@ export default function Settings() {
                 )}
               </div>
 
-              <SaveBar
+                <SaveBar
                 state={securitySave}
                 dirty={isSecurityDirty}
                 saveLabel="Update password"
@@ -1178,6 +1316,223 @@ export default function Settings() {
                   setSecuritySave("idle");
                 }}
               />
+
+              {/* Fingerprint & Biometric Login (WebAuthn / Passkey) Card */}
+              <div
+                style={{
+                  marginTop: "24px",
+                  padding: "18px 20px",
+                  borderRadius: "12px",
+                  background: "#ffffff",
+                  border: "1px solid #cbd5e1",
+                  boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <div
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: 10,
+                        background: "#ecfdf5",
+                        color: "#059669",
+                        display: "grid",
+                        placeItems: "center",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Fingerprint size={21} />
+                    </div>
+                    <div>
+                      <h4 style={{ margin: 0, fontSize: "0.96rem", fontWeight: 700, color: "#0f172a" }}>
+                        Fingerprint &amp; Biometric Login
+                      </h4>
+                      <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "#64748b" }}>
+                        Sign in faster on this device using Fingerprint, Face ID, Touch ID, or Windows Hello
+                      </p>
+                    </div>
+                  </div>
+
+                  <span
+                    style={{
+                      fontSize: "0.74rem",
+                      fontWeight: 700,
+                      padding: "3px 10px",
+                      borderRadius: 999,
+                      background:
+                        bioCredentials.length > 0
+                          ? "#ecfdf5"
+                          : bioSupported
+                          ? "#f1f5f9"
+                          : "#fef2f2",
+                      color:
+                        bioCredentials.length > 0
+                          ? "#065f46"
+                          : bioSupported
+                          ? "#475569"
+                          : "#991b1b",
+                      border:
+                        bioCredentials.length > 0
+                          ? "1px solid #a7f3d0"
+                          : "1px solid #e2e8f0",
+                    }}
+                  >
+                    {bioCredentials.length > 0
+                      ? "Fingerprint Active"
+                      : bioSupported
+                      ? "Ready to Enroll"
+                      : "Not Supported on Device"}
+                  </span>
+                </div>
+
+                {bioStatus && (
+                  <div
+                    style={{
+                      marginBottom: 12,
+                      padding: "9px 12px",
+                      borderRadius: 8,
+                      fontSize: "0.81rem",
+                      fontWeight: 600,
+                      background: bioStatus.type === "ok" ? "#ecfdf5" : "#fef2f2",
+                      border: `1px solid ${bioStatus.type === "ok" ? "#a7f3d0" : "#fecaca"}`,
+                      color: bioStatus.type === "ok" ? "#065f46" : "#991b1b",
+                    }}
+                  >
+                    {bioStatus.msg}
+                  </div>
+                )}
+
+                {bioCredentials.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
+                    {bioCredentials.map((cred) => (
+                      <div
+                        key={cred.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          padding: "10px 12px",
+                          borderRadius: 9,
+                          background: "#f8fafc",
+                          border: "1px solid #e2e8f0",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: "0.84rem", fontWeight: 700, color: "#0f172a" }}>
+                            {cred.friendlyName}
+                          </div>
+                          <div style={{ fontSize: "0.75rem", color: "#64748b" }}>
+                            Enrolled {new Date(cred.createdAt).toLocaleDateString()} • Account: {cred.email}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFingerprint(cred.id)}
+                          style={{
+                            height: 30,
+                            padding: "0 11px",
+                            borderRadius: 7,
+                            border: "1px solid #fecaca",
+                            background: "#fef2f2",
+                            color: "#b91c1c",
+                            fontSize: "0.76rem",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {bioSupported && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+                      gap: 10,
+                      alignItems: "end",
+                    }}
+                  >
+                    <div>
+                      <label style={{ display: "block", fontSize: "0.75rem", fontWeight: 600, color: "#475569", marginBottom: 4 }}>
+                        Device Label
+                      </label>
+                      <input
+                        type="text"
+                        value={bioDeviceName}
+                        onChange={(e) => setBioDeviceName(e.target.value)}
+                        placeholder="e.g. My Field Phone"
+                        style={{
+                          width: "100%",
+                          height: 38,
+                          padding: "0 11px",
+                          borderRadius: 8,
+                          border: "1px solid #cbd5e1",
+                          fontSize: "0.83rem",
+                          boxSizing: "border-box",
+                        }}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: "block", fontSize: "0.75rem", fontWeight: 600, color: "#475569", marginBottom: 4 }}>
+                        Confirm Current Password *
+                      </label>
+                      <input
+                        type="password"
+                        value={bioAuthPassword}
+                        onChange={(e) => setBioAuthPassword(e.target.value)}
+                        placeholder="Enter password once to bind fingerprint"
+                        style={{
+                          width: "100%",
+                          height: 38,
+                          padding: "0 11px",
+                          borderRadius: 8,
+                          border: "1px solid #cbd5e1",
+                          fontSize: "0.83rem",
+                          boxSizing: "border-box",
+                        }}
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleEnrollFingerprint()}
+                      disabled={bioEnrolling}
+                      style={{
+                        height: 38,
+                        padding: "0 16px",
+                        borderRadius: 8,
+                        border: "none",
+                        background: "#075544",
+                        color: "#ffffff",
+                        fontSize: "0.82rem",
+                        fontWeight: 700,
+                        cursor: bioEnrolling ? "not-allowed" : "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <Fingerprint size={15} />
+                      <span>
+                        {bioEnrolling
+                          ? "Scan Fingerprint..."
+                          : bioCredentials.length > 0
+                          ? "Re-Enroll Fingerprint"
+                          : "Enable Fingerprint Login"}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {/* Self-Service Password Reset via Email / WhatsApp Card */}
               <div
@@ -2086,53 +2441,328 @@ export default function Settings() {
             </div>
           )}
 
-          {/* ── Role Management ── */}
-          {activeTab === "roles" && (
+          {/* ── Role Management (Admin only) ── */}
+          {activeTab === "roles" && isAdmin && (
             <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
               <RoleManagementSection />
             </div>
           )}
 
-          {/* ── Regions ── */}
-          {activeTab === "regions" && (
+          {/* ── Regions (Admin only) ── */}
+          {activeTab === "regions" && isAdmin && (
             <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
               <RegionsSection />
             </div>
           )}
 
-          {/* ── Outlet Types ── */}
-          {activeTab === "outletTypes" && (
+          {/* ── Outlet Types (Admin only) ── */}
+          {activeTab === "outletTypes" && isAdmin && (
             <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
               <OutletTypesSection />
             </div>
           )}
 
-          {/* ── Payment Methods ── */}
-          {activeTab === "paymentMethods" && (
+          {/* ── Payment Methods (Admin only) ── */}
+          {activeTab === "paymentMethods" && isAdmin && (
             <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
               <PaymentMethodsSection />
             </div>
           )}
 
-          {/* ── Visit Outcomes ── */}
-          {activeTab === "visitOutcomes" && (
+          {/* ── Visit Outcomes (Admin only) ── */}
+          {activeTab === "visitOutcomes" && isAdmin && (
             <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
               <VisitOutcomesSection />
             </div>
           )}
 
-          {/* ── Geofencing & 3rd-Party Integrations (Jibble-Style) ── */}
-          {activeTab === "geofencing" && (
-            <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
-              <GeofencingSection />
-            </div>
-          )}
+          {/* ── Integrations & Tracking Password Vault Gate (Admin + Verified Password Required) ── */}
+          {integrationTabs.includes(activeTab) && (
+            !isAdmin ? (
+              <div
+                className="settings-section-content"
+                style={{
+                  maxWidth: 520,
+                  margin: "32px auto",
+                  padding: "32px 28px",
+                  borderRadius: 16,
+                  background: "#ffffff",
+                  border: "1px solid #fecaca",
+                  boxShadow: "0 10px 30px rgba(15, 23, 42, 0.06)",
+                  textAlign: "center",
+                }}
+              >
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 14,
+                    background: "#fef2f2",
+                    color: "#dc2626",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    marginBottom: 14,
+                  }}
+                >
+                  <Shield size={26} />
+                </div>
+                <h3 style={{ margin: "0 0 8px", fontSize: "1.15rem", fontWeight: 800, color: "#0f172a" }}>
+                  Administrator Access Required
+                </h3>
+                <p style={{ margin: 0, fontSize: "0.86rem", color: "#64748b", lineHeight: 1.55 }}>
+                  Integrations &amp; Tracking settings are restricted exclusively to verified Administrator accounts.
+                </p>
+              </div>
+            ) : !integrationsUnlocked ? (
+              <div
+                className="settings-section-content"
+                style={{
+                  maxWidth: 500,
+                  margin: "28px auto",
+                  padding: "32px 28px",
+                  borderRadius: 18,
+                  background: "#ffffff",
+                  border: "1px solid #cbd5e1",
+                  boxShadow: "0 16px 40px -8px rgba(15, 23, 42, 0.08)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 18 }}>
+                  <div
+                    style={{
+                      width: 48,
+                      height: 48,
+                      borderRadius: 14,
+                      background: "linear-gradient(135deg, #064e3b 0%, #059669 100%)",
+                      color: "#ffffff",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                      boxShadow: "0 6px 16px rgba(5, 150, 105, 0.25)",
+                    }}
+                  >
+                    <ShieldCheck size={24} />
+                  </div>
+                  <div>
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                        fontSize: "0.7rem",
+                        fontWeight: 700,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.06em",
+                        color: "#059669",
+                        background: "#ecfdf5",
+                        border: "1px solid #a7f3d0",
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        marginBottom: 4,
+                      }}
+                    >
+                      <Lock size={11} /> Protected Admin Zone
+                    </span>
+                    <h3 style={{ margin: 0, fontSize: "1.12rem", fontWeight: 800, color: "#0f172a" }}>
+                      Unlock {TAB_LABELS[activeTab]}
+                    </h3>
+                  </div>
+                </div>
 
-          {/* ── In-App Communications & Calls Module Settings (Admin Only) ── */}
-          {activeTab === "communications" && (
-            <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
-              <CommunicationsSection />
-            </div>
+                <p style={{ margin: "0 0 18px", fontSize: "0.84rem", color: "#475569", lineHeight: 1.55 }}>
+                  For security, accessing <strong>Integrations &amp; Tracking</strong> (Brevo Email API, Geofencing &amp; GPS rules, and Field Communications policies) requires administrator password verification.
+                </p>
+
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    marginBottom: 16,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    fontSize: "0.8rem",
+                  }}
+                >
+                  <span style={{ color: "#64748b", fontWeight: 500 }}>Signed-in Administrator</span>
+                  <strong style={{ color: "#0f172a" }}>{user?.email || staff?.email}</strong>
+                </div>
+
+                <form onSubmit={(e) => void handleUnlockIntegrations(e)}>
+                  <label
+                    htmlFor="admin-vault-password"
+                    style={{
+                      display: "block",
+                      fontSize: "0.8rem",
+                      fontWeight: 700,
+                      color: "#1e293b",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Confirm Administrator Password *
+                  </label>
+                  <div style={{ position: "relative", marginBottom: 12 }}>
+                    <input
+                      id="admin-vault-password"
+                      name="admin_vault_unlock_passcode"
+                      type={showVaultPassword ? "text" : "password"}
+                      autoComplete="current-password"
+                      value={vaultPassword}
+                      onChange={(e) => {
+                        setVaultPassword(e.target.value);
+                        if (vaultError) setVaultError("");
+                      }}
+                      placeholder="Enter your administrator password"
+                      autoFocus
+                      style={{
+                        width: "100%",
+                        height: 44,
+                        padding: "0 42px 0 14px",
+                        borderRadius: 10,
+                        border: `1px solid ${vaultError ? "#f87171" : "#cbd5e1"}`,
+                        fontSize: "0.88rem",
+                        color: "#0f172a",
+                        background: "#ffffff",
+                        boxSizing: "border-box",
+                        outline: "none",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowVaultPassword((v) => !v)}
+                      aria-label={showVaultPassword ? "Hide password" : "Show password"}
+                      style={{
+                        position: "absolute",
+                        right: 10,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                        background: "transparent",
+                        border: "none",
+                        color: "#64748b",
+                        cursor: "pointer",
+                        padding: 4,
+                        display: "flex",
+                        alignItems: "center",
+                      }}
+                    >
+                      {showVaultPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+
+                  {vaultError && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "9px 12px",
+                        borderRadius: 9,
+                        background: "#fef2f2",
+                        border: "1px solid #fecaca",
+                        color: "#b91c1c",
+                        fontSize: "0.8rem",
+                        fontWeight: 600,
+                        marginBottom: 14,
+                      }}
+                    >
+                      <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                      <span>{vaultError}</span>
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 6 }}>
+                    <span style={{ fontSize: "0.75rem", color: "#64748b" }}>
+                      Auto-locks after 15 mins or when you leave
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={vaultVerifying}
+                      style={{
+                        height: 42,
+                        padding: "0 20px",
+                        borderRadius: 10,
+                        border: "none",
+                        background: "linear-gradient(135deg, #064e3b 0%, #059669 100%)",
+                        color: "#ffffff",
+                        fontSize: "0.85rem",
+                        fontWeight: 700,
+                        cursor: vaultVerifying ? "not-allowed" : "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 8,
+                        boxShadow: "0 4px 12px rgba(5, 150, 105, 0.25)",
+                      }}
+                    >
+                      {vaultVerifying ? (
+                        <>
+                          <Loader2 size={15} className="spin" />
+                          <span>Verifying…</span>
+                        </>
+                      ) : (
+                        <>
+                          <KeyRound size={15} />
+                          <span>Unlock Section</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            ) : (
+              <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
+                {/* Unlocked Admin Security Status Bar */}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 10,
+                    padding: "10px 16px",
+                    marginBottom: 14,
+                    borderRadius: 12,
+                    background: "#ecfdf5",
+                    border: "1px solid #a7f3d0",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "0.81rem", color: "#065f46" }}>
+                    <ShieldCheck size={16} color="#059669" />
+                    <span>
+                      <strong>Admin Security Verified:</strong> Integrations &amp; Tracking unlocked for{" "}
+                      <strong>{user?.email || staff?.email}</strong>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLockIntegrations}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      height: 30,
+                      padding: "0 12px",
+                      borderRadius: 8,
+                      border: "1px solid #059669",
+                      background: "#ffffff",
+                      color: "#065f46",
+                      fontSize: "0.76rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Lock size={12} />
+                    <span>Lock Section</span>
+                  </button>
+                </div>
+
+                {activeTab === "geofencing" && <GeofencingSection />}
+                {activeTab === "communications" && <CommunicationsSection />}
+                {activeTab === "brevoEmail" && <BrevoEmailSection />}
+              </div>
+            )
           )}
         </main>
       </div>

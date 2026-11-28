@@ -13,6 +13,13 @@ import {
 } from "../services/dataScopeService";
 import { NewSaleDialog } from "./sales/NewSaleDialog";
 import { PenEdgeInvoiceModal, type InvoiceOutletInfo } from "./sales/PenEdgeInvoiceModal";
+import { EmailInvoiceModal } from "./sales/EmailInvoiceModal";
+import {
+  getSentInvoicesMap,
+  loadSentInvoicesMapFromSupabase,
+  type SentInvoiceRecord,
+} from "../services/invoiceEmailService";
+import { addNotification } from "../services/notificationService";
 import { TableSkeleton } from "../components/ui/Skeleton";
 import { useMinimumLoading } from "../hooks/useMinimumLoading";
 import "../sales-tracker.css";
@@ -33,6 +40,7 @@ import {
   Download,
   FileText,
   Flame,
+  Mail,
   MapPin,
   Package,
   Pencil,
@@ -65,7 +73,10 @@ function getPaymentStatusLabel(status: number | null) {
 
 function getPeriodDateRange(periodKey: string): { start: string; end: string } {
   const now = new Date();
-  const formatYmd = (d: Date) => d.toISOString().split("T")[0];
+  const formatYmd = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+      d.getDate()
+    ).padStart(2, "0")}`;
 
   switch (periodKey) {
     case "today": {
@@ -170,14 +181,40 @@ export default function Sales() {
   const [newSaleOpen, setNewSaleOpen] = useState(false);
   const [newSaleSuccess, setNewSaleSuccess] = useState("");
   const [selectedSaleDetail, setSelectedSaleDetail] = useState<Sale | null>(null);
+  const [emailingSale, setEmailingSale] = useState<Sale | null>(null);
+  const [sentInvoicesMap, setSentInvoicesMap] = useState<Record<string, SentInvoiceRecord>>(
+    () => getSentInvoicesMap()
+  );
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
 
-  // Admin role check (for edit/delete privileges)
+  // Admin role check (Admin can edit/delete ALL users' sales records; non-admin users can edit ONLY their own recorded sales with a reason)
   const isAdmin = useMemo(() => isAdminRole(staff, role), [role, staff]);
 
-  // Edit Sale modal state (Admin only)
+  const isOwnSaleRecord = useCallback(
+    (sale: Sale | null | undefined): boolean => {
+      if (!sale || !staff) return false;
+      if (sale.staff_id && staff.id && sale.staff_id === staff.id) {
+        return true;
+      }
+      const saleStaffName = (sale.staff || "").trim().toLowerCase();
+      const myStaffName = (staff.name || "").trim().toLowerCase();
+      return Boolean(saleStaffName && myStaffName && saleStaffName === myStaffName);
+    },
+    [staff]
+  );
+
+  const canUserEditSale = useCallback(
+    (sale: Sale | null | undefined): boolean => {
+      if (!sale) return false;
+      return isAdmin || isOwnSaleRecord(sale);
+    },
+    [isAdmin, isOwnSaleRecord]
+  );
+
+  // Edit Sale modal state (Admin can edit all; Staff can edit own sales with mandatory reason)
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
+  const [editReasonError, setEditReasonError] = useState("");
   const [editFormData, setEditFormData] = useState({
     saleDate: "",
     outlet: "",
@@ -186,14 +223,17 @@ export default function Sales() {
     unitType: 1,
     totalAmount: 0,
     amountPaid: 0,
+    editReasonCategory: "Payment Settlement Update",
+    editReasonText: "",
     notes: "",
   });
 
   const handleOpenEditSale = (sale: Sale) => {
-    if (!isAdmin) {
-      alert("Only administrators can edit sales.");
+    if (!canUserEditSale(sale)) {
+      alert("You can only edit sales transactions that you recorded yourself. Only Administrators can edit all users' sales records.");
       return;
     }
+    setEditReasonError("");
     setEditingSale(sale);
     setEditFormData({
       saleDate: sale.sale_date || new Date().toISOString().split("T")[0],
@@ -203,13 +243,23 @@ export default function Sales() {
       unitType: sale.unit_type === 2 ? 2 : 1,
       totalAmount: Number(sale.total_amount || 0),
       amountPaid: Number(sale.amount_paid || 0),
+      editReasonCategory: "Payment Settlement Update",
+      editReasonText: "",
       notes: sale.notes || "",
     });
   };
 
   const handleSaveEditSale = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !editingSale) return;
+    if (!editingSale || !canUserEditSale(editingSale)) return;
+
+    const cleanReason = editFormData.editReasonText.trim();
+    if (!cleanReason || cleanReason.length < 4) {
+      setEditReasonError("Please provide a clear reason for updating this sales record (at least 4 characters).");
+      return;
+    }
+
+    setEditReasonError("");
     setIsSubmittingEdit(true);
     try {
       const balance = Math.max(0, editFormData.totalAmount - editFormData.amountPaid);
@@ -219,6 +269,20 @@ export default function Sales() {
           : editFormData.amountPaid > 0
           ? 1
           : 0;
+
+      const editorName = staff?.name || "Staff Member";
+      const editorBadge = isAdmin && !isOwnSaleRecord(editingSale) ? `${editorName} (Admin)` : editorName;
+      const timestampLabel = new Date().toLocaleString("en-NG", {
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      const auditStamp = `[Edited ${timestampLabel} by ${editorBadge} — ${editFormData.editReasonCategory}: ${cleanReason}]`;
+      const baseNotes = (editFormData.notes || "").trim();
+      const combinedNotes = baseNotes
+        ? `${baseNotes} | ${auditStamp}`
+        : auditStamp;
 
       await updateSale(editingSale.id, {
         sale_date: editFormData.saleDate,
@@ -230,7 +294,7 @@ export default function Sales() {
         amount_paid: editFormData.amountPaid,
         balance,
         payment_status: paymentStatus,
-        notes: editFormData.notes,
+        notes: combinedNotes,
       });
 
       setSales((prev) =>
@@ -247,16 +311,35 @@ export default function Sales() {
                 amount_paid: editFormData.amountPaid,
                 balance,
                 payment_status: paymentStatus,
-                notes: editFormData.notes,
+                notes: combinedNotes,
               }
             : s
         )
       );
 
+      const refLabel = editingSale.reference || editingSale.transaction_id || editingSale.id;
+      addNotification({
+        title: `✏️ Sale Updated (${refLabel})`,
+        message: `${editorBadge} updated ${editFormData.outlet} (${editFormData.drinkType}). Reason: ${editFormData.editReasonCategory} — ${cleanReason}`,
+        type: "sale",
+        priority: isAdmin ? "normal" : "high",
+        sender: editorName,
+        senderId: staff?.id,
+        targetRole: isAdmin ? undefined : "administrator",
+        recipientId: isAdmin ? staff?.id : undefined,
+        link: "/sales",
+        actionLabel: "Review Sale",
+        category: "SALE EDIT",
+      });
+
+      setNewSaleSuccess(
+        `Sale record ${refLabel} updated successfully (Reason logged: ${editFormData.editReasonCategory}).`
+      );
+      setTimeout(() => setNewSaleSuccess(""), 6000);
       setEditingSale(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to update sale:", err);
-      alert("Failed to update sale.");
+      setEditReasonError(err?.message || "Failed to update sale record.");
     } finally {
       setIsSubmittingEdit(false);
     }
@@ -289,6 +372,8 @@ export default function Sales() {
 
   // Load reference data
   useEffect(() => {
+    void loadSentInvoicesMapFromSupabase().then(setSentInvoicesMap);
+
     void getOutlets()
       .then((data) => {
         const scopedOutlets = filterOutletsByScope(data, userScope);
@@ -302,6 +387,7 @@ export default function Sales() {
             state: o.state,
             contact_person_name: o.contact_person_name,
             contact_person_phone: o.contact_person_phone,
+            contact_person_email: o.contact_person_email,
           }))
         );
       })
@@ -1772,8 +1858,8 @@ export default function Sales() {
                     <th style={{ textAlign: "right" }}>Total Amount</th>
                     <th style={{ textAlign: "right" }}>Settlement</th>
                     <th>Payment Status</th>
-                    <th style={{ textAlign: "center", width: isAdmin ? 175 : 90 }}>
-                      {isAdmin ? "Actions" : "Receipt"}
+                    <th style={{ textAlign: "center", width: 245 }}>
+                      Actions
                     </th>
                   </tr>
                 </thead>
@@ -1785,6 +1871,7 @@ export default function Sales() {
                     const isPaid = paid >= total || bal <= 0;
                     const isPartial = paid > 0 && bal > 0;
                     const refCode = sale.reference || sale.id.slice(0, 8).toUpperCase();
+                    const sentInfo = sentInvoicesMap[sale.reference || sale.id];
 
                     return (
                       <tr key={sale.id} className="ledger-table-row">
@@ -1896,7 +1983,36 @@ export default function Sales() {
                               <span>Receipt</span>
                             </button>
 
-                            {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setEmailingSale(sale)}
+                              style={{
+                                background: sentInfo ? "#ecfdf5" : "#f0fdf4",
+                                border: sentInfo
+                                  ? "1px solid #6ee7b7"
+                                  : "1px solid #bbf7d0",
+                                color: "#065f46",
+                                cursor: "pointer",
+                                padding: "5px 9px",
+                                borderRadius: 6,
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 4,
+                                fontSize: 11.5,
+                                fontWeight: 600,
+                                whiteSpace: "nowrap",
+                              }}
+                              title={
+                                sentInfo
+                                  ? `Last emailed to ${sentInfo.to} — click to email invoice again`
+                                  : "Email sales invoice to customer"
+                              }
+                            >
+                              {sentInfo ? <Check size={12} color="#059669" /> : <Mail size={12} />}
+                              <span>{sentInfo ? "Emailed" : "Email"}</span>
+                            </button>
+
+                            {canUserEditSale(sale) && (
                               <button
                                 type="button"
                                 onClick={() => handleOpenEditSale(sale)}
@@ -1913,7 +2029,11 @@ export default function Sales() {
                                   fontSize: 11,
                                   fontWeight: 600,
                                 }}
-                                title="Edit sale (Admin only)"
+                                title={
+                                  isAdmin && !isOwnSaleRecord(sale)
+                                    ? `Edit ${sale.staff || "staff"}'s sale record (Admin)`
+                                    : "Update your sales record (Reason required)"
+                                }
                               >
                                 <Pencil size={11} />
                                 <span>Edit</span>
@@ -2021,104 +2141,364 @@ export default function Sales() {
           allSales={sales}
           outletsList={outletsList}
           isAdmin={isAdmin}
+          canEditSale={canUserEditSale(selectedSaleDetail)}
           onClose={() => setSelectedSaleDetail(null)}
           onEditSale={(toEdit) => handleOpenEditSale(toEdit)}
           onDeleteSale={(toDelete) => void handleDeleteSale(toDelete)}
+          onEmailSale={(toEmailSale) => setEmailingSale(toEmailSale)}
         />
       )}
 
-      {/* ── 6.5. EDIT SALE MODAL (ADMIN ONLY) ── */}
-      {isAdmin && editingSale && (
+      {/* ── 6.2. EMAIL SALES INVOICE MODAL ── */}
+      {emailingSale && (
+        <EmailInvoiceModal
+          sale={emailingSale}
+          allSales={sales}
+          outletsList={outletsList}
+          senderName={staff?.name}
+          senderEmail={staff?.email}
+          isAdmin={isAdmin}
+          onClose={() => setEmailingSale(null)}
+          onSent={(recipientEmail, invoiceNumber) => {
+            setSentInvoicesMap(getSentInvoicesMap());
+            setNewSaleSuccess(
+              `Sales Invoice #${invoiceNumber} successfully emailed to ${recipientEmail}.`
+            );
+            setTimeout(() => setNewSaleSuccess(""), 6000);
+          }}
+        />
+      )}
+
+      {/* ── 6.5. EDIT SALE MODAL (OWNER WITH REASON OR ADMIN FOR ALL USERS — FIXED VIEWPORT DIALOG) ── */}
+      {editingSale && canUserEditSale(editingSale) && (
         <div
-          className="tgt-modal-overlay"
-          onClick={() => setEditingSale(null)}
+          onClick={() => !isSubmittingEdit && setEditingSale(null)}
           role="presentation"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9999,
+            background: "rgba(15, 23, 42, 0.65)",
+            backdropFilter: "blur(6px)",
+            WebkitBackdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "20px 16px",
+            overflowY: "auto",
+          }}
         >
           <div
-            className="tgt-modal-card"
-            style={{ maxWidth: 540 }}
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
+            aria-labelledby="edit-sale-dialog-title"
+            style={{
+              width: "100%",
+              maxWidth: 600,
+              maxHeight: "92vh",
+              background: "#ffffff",
+              borderRadius: 18,
+              border: "1px solid #e2e8f0",
+              boxShadow:
+                "0 24px 60px -12px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(15, 23, 42, 0.05)",
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+              animation: "fadeIn 0.18s ease-out",
+            }}
           >
-            <div className="tgt-modal-header">
-              <div>
-                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: "#111827" }}>
-                  Edit Sale Transaction
-                </h3>
-                <p style={{ margin: "3px 0 0", fontSize: 12, color: "#6b7280" }}>
-                  Ref: {editingSale.reference || editingSale.transaction_id || editingSale.id}
-                </p>
+            {/* Dialog Header */}
+            <div
+              style={{
+                padding: "18px 22px",
+                background: "linear-gradient(135deg, #064e3b 0%, #075544 100%)",
+                color: "#ffffff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 11,
+                    background: "rgba(255, 255, 255, 0.14)",
+                    border: "1px solid rgba(255, 255, 255, 0.22)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <Pencil size={18} color="#ffffff" />
+                </div>
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <h3
+                      id="edit-sale-dialog-title"
+                      style={{ margin: 0, fontSize: 16.5, fontWeight: 800, color: "#ffffff" }}
+                    >
+                      {isAdmin && !isOwnSaleRecord(editingSale)
+                        ? "Edit Staff Sale Transaction"
+                        : "Update My Sale Transaction"}
+                    </h3>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        background: "rgba(16, 185, 129, 0.25)",
+                        border: "1px solid rgba(110, 231, 183, 0.4)",
+                        color: "#ecfdf5",
+                        letterSpacing: "0.03em",
+                      }}
+                    >
+                      {isAdmin && !isOwnSaleRecord(editingSale)
+                        ? "ADMIN OVERRIDE"
+                        : "OWN RECORD UPDATE"}
+                    </span>
+                  </div>
+                  <p style={{ margin: "3px 0 0", fontSize: 12, color: "#a7f3d0", fontFamily: "monospace" }}>
+                    Ref: {editingSale.reference || editingSale.transaction_id || editingSale.id}
+                    {editingSale.staff ? ` • Recorded by: ${editingSale.staff}` : ""}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingSale(null)}
+                disabled={isSubmittingEdit}
+                aria-label="Close Edit Sale dialog"
                 style={{
-                  background: "transparent",
-                  border: "none",
+                  width: 32,
+                  height: 32,
+                  borderRadius: 8,
+                  background: "rgba(255, 255, 255, 0.12)",
+                  border: "1px solid rgba(255, 255, 255, 0.18)",
                   cursor: "pointer",
-                  color: "#6b7280",
-                  padding: 4,
+                  color: "#ffffff",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
                 }}
               >
-                <X size={18} />
+                <X size={17} />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEditSale}>
-              <div className="tgt-modal-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                {/* 1. Retail Outlet */}
-                <div className="tgt-field-group">
-                  <span className="tgt-field-label">Retail Outlet</span>
-                  <input
-                    type="text"
-                    className="targets-select-filter"
-                    value={editFormData.outlet}
-                    onChange={(e) =>
-                      setEditFormData((prev) => ({ ...prev, outlet: e.target.value }))
-                    }
-                    placeholder="Enter outlet or store name"
-                    required
-                  />
+            {/* Dialog Form Body */}
+            <form
+              onSubmit={handleSaveEditSale}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                flex: 1,
+                minHeight: 0,
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  padding: "20px 22px",
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 15,
+                }}
+              >
+                {/* Row 1: Retail Outlet & Sale Date */}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                    gap: 14,
+                  }}
+                >
+                  <div>
+                    <label
+                      style={{
+                        display: "block",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: "#334155",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Retail Outlet *
+                    </label>
+                    <input
+                      type="text"
+                      list="edit-sale-outlets-datalist"
+                      value={editFormData.outlet}
+                      onChange={(e) =>
+                        setEditFormData((prev) => ({ ...prev, outlet: e.target.value }))
+                      }
+                      placeholder="Enter or select retail outlet"
+                      required
+                      style={{
+                        width: "100%",
+                        height: 40,
+                        padding: "0 12px",
+                        borderRadius: 9,
+                        border: "1px solid #cbd5e1",
+                        fontSize: 13.5,
+                        color: "#0f172a",
+                        background: "#ffffff",
+                        boxSizing: "border-box",
+                      }}
+                    />
+                    <datalist id="edit-sale-outlets-datalist">
+                      {outletsOptions.map((o) => (
+                        <option key={o.id} value={o.name} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div>
+                    <label
+                      style={{
+                        display: "block",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: "#334155",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Sale Date *
+                    </label>
+                    <input
+                      type="date"
+                      value={editFormData.saleDate}
+                      onChange={(e) =>
+                        setEditFormData((prev) => ({ ...prev, saleDate: e.target.value }))
+                      }
+                      required
+                      style={{
+                        width: "100%",
+                        height: 40,
+                        padding: "0 12px",
+                        borderRadius: 9,
+                        border: "1px solid #cbd5e1",
+                        fontSize: 13.5,
+                        color: "#0f172a",
+                        background: "#ffffff",
+                        boxSizing: "border-box",
+                      }}
+                    />
+                  </div>
                 </div>
 
-                {/* 2. Beverage Item */}
-                <div className="tgt-field-group">
-                  <span className="tgt-field-label">Beverage Product Name</span>
+                {/* Row 2: Beverage Product Name */}
+                <div>
+                  <label
+                    style={{
+                      display: "block",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: "#334155",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Beverage Product Name *
+                  </label>
                   <input
                     type="text"
-                    className="targets-select-filter"
                     value={editFormData.drinkType}
                     onChange={(e) =>
                       setEditFormData((prev) => ({ ...prev, drinkType: e.target.value }))
                     }
-                    placeholder="e.g. Energy Drink 500ml"
+                    placeholder="e.g. Fercullen Single Malt"
                     required
+                    style={{
+                      width: "100%",
+                      height: 40,
+                      padding: "0 12px",
+                      borderRadius: 9,
+                      border: "1px solid #cbd5e1",
+                      fontSize: 13.5,
+                      color: "#0f172a",
+                      background: "#ffffff",
+                      boxSizing: "border-box",
+                    }}
                   />
                 </div>
 
-                {/* 3. Quantity & Unit Type */}
-                <div className="tgt-dates-row">
-                  <div className="tgt-field-group">
-                    <span className="tgt-field-label">Quantity</span>
+                {/* Row 3: Quantity & Unit Type */}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
+                    gap: 14,
+                  }}
+                >
+                  <div>
+                    <label
+                      style={{
+                        display: "block",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: "#334155",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Quantity *
+                    </label>
                     <input
                       type="number"
                       min={1}
-                      className="targets-select-filter"
                       value={editFormData.quantity}
-                      onChange={(e) =>
-                        setEditFormData((prev) => ({
-                          ...prev,
-                          quantity: Math.max(1, parseInt(e.target.value) || 1),
-                        }))
-                      }
+                      onChange={(e) => {
+                        const nextQty = Math.max(1, parseInt(e.target.value) || 1);
+                        setEditFormData((prev) => {
+                          const prevUnitPrice =
+                            prev.quantity > 0 ? prev.totalAmount / prev.quantity : 0;
+                          const nextTotal =
+                            prevUnitPrice > 0
+                              ? Math.round(prevUnitPrice * nextQty)
+                              : prev.totalAmount;
+                          return {
+                            ...prev,
+                            quantity: nextQty,
+                            totalAmount: nextTotal,
+                            amountPaid:
+                              prev.amountPaid === prev.totalAmount ? nextTotal : prev.amountPaid,
+                          };
+                        });
+                      }}
                       required
+                      style={{
+                        width: "100%",
+                        height: 40,
+                        padding: "0 12px",
+                        borderRadius: 9,
+                        border: "1px solid #cbd5e1",
+                        fontSize: 13.5,
+                        color: "#0f172a",
+                        background: "#ffffff",
+                        boxSizing: "border-box",
+                      }}
                     />
                   </div>
-                  <div className="tgt-field-group">
-                    <span className="tgt-field-label">Unit Type</span>
+                  <div>
+                    <label
+                      style={{
+                        display: "block",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: "#334155",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Unit Type *
+                    </label>
                     <select
-                      className="targets-select-filter"
                       value={editFormData.unitType}
                       onChange={(e) =>
                         setEditFormData((prev) => ({
@@ -2126,6 +2506,17 @@ export default function Sales() {
                           unitType: parseInt(e.target.value) || 1,
                         }))
                       }
+                      style={{
+                        width: "100%",
+                        height: 40,
+                        padding: "0 12px",
+                        borderRadius: 9,
+                        border: "1px solid #cbd5e1",
+                        fontSize: 13.5,
+                        color: "#0f172a",
+                        background: "#ffffff",
+                        boxSizing: "border-box",
+                      }}
                     >
                       <option value={1}>Bottles</option>
                       <option value={2}>Cases</option>
@@ -2133,14 +2524,29 @@ export default function Sales() {
                   </div>
                 </div>
 
-                {/* 4. Total Amount & Amount Paid */}
-                <div className="tgt-dates-row">
-                  <div className="tgt-field-group">
-                    <span className="tgt-field-label">Total Amount (₦)</span>
+                {/* Row 4: Total Amount & Amount Paid + Quick Settlement Shortcuts */}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
+                    gap: 14,
+                  }}
+                >
+                  <div>
+                    <label
+                      style={{
+                        display: "block",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: "#334155",
+                        marginBottom: 6,
+                      }}
+                    >
+                      Total Amount (₦) *
+                    </label>
                     <input
                       type="number"
                       min={0}
-                      className="targets-select-filter"
                       value={editFormData.totalAmount}
                       onChange={(e) =>
                         setEditFormData((prev) => ({
@@ -2149,14 +2555,88 @@ export default function Sales() {
                         }))
                       }
                       required
+                      style={{
+                        width: "100%",
+                        height: 40,
+                        padding: "0 12px",
+                        borderRadius: 9,
+                        border: "1px solid #cbd5e1",
+                        fontSize: 13.5,
+                        fontWeight: 700,
+                        color: "#0f172a",
+                        background: "#ffffff",
+                        boxSizing: "border-box",
+                      }}
                     />
                   </div>
-                  <div className="tgt-field-group">
-                    <span className="tgt-field-label">Amount Paid (₦)</span>
+                  <div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        marginBottom: 6,
+                      }}
+                    >
+                      <label
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 700,
+                          color: "#334155",
+                        }}
+                      >
+                        Amount Paid (₦) *
+                      </label>
+                      <div style={{ display: "inline-flex", gap: 4 }}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditFormData((prev) => ({
+                              ...prev,
+                              amountPaid: prev.totalAmount,
+                            }))
+                          }
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            borderRadius: 5,
+                            border: "1px solid #a7f3d0",
+                            background: "#ecfdf5",
+                            color: "#065f46",
+                            cursor: "pointer",
+                          }}
+                          title="Mark as Paid in Full"
+                        >
+                          100% Paid
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditFormData((prev) => ({
+                              ...prev,
+                              amountPaid: 0,
+                            }))
+                          }
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            borderRadius: 5,
+                            border: "1px solid #fecaca",
+                            background: "#fef2f2",
+                            color: "#991b1b",
+                            cursor: "pointer",
+                          }}
+                          title="Mark as Unpaid Credit"
+                        >
+                          Credit (₦0)
+                        </button>
+                      </div>
+                    </div>
                     <input
                       type="number"
                       min={0}
-                      className="targets-select-filter"
                       value={editFormData.amountPaid}
                       onChange={(e) =>
                         setEditFormData((prev) => ({
@@ -2165,43 +2645,55 @@ export default function Sales() {
                         }))
                       }
                       required
+                      style={{
+                        width: "100%",
+                        height: 40,
+                        padding: "0 12px",
+                        borderRadius: 9,
+                        border: "1px solid #cbd5e1",
+                        fontSize: 13.5,
+                        fontWeight: 700,
+                        color: "#0f172a",
+                        background: "#ffffff",
+                        boxSizing: "border-box",
+                      }}
                     />
                   </div>
                 </div>
 
-                {/* 5. Sale Date */}
-                <div className="tgt-field-group">
-                  <span className="tgt-field-label">Sale Date</span>
-                  <input
-                    type="date"
-                    className="targets-select-filter"
-                    value={editFormData.saleDate}
-                    onChange={(e) =>
-                      setEditFormData((prev) => ({ ...prev, saleDate: e.target.value }))
-                    }
-                    required
-                  />
-                </div>
-
-                {/* Settlement Summary Pill */}
+                {/* Settlement Summary Card */}
                 <div
                   style={{
-                    background: "#f0fdf4",
-                    border: "1px solid #bbf7d0",
-                    padding: "10px 14px",
-                    borderRadius: 8,
-                    fontSize: 12,
+                    background:
+                      editFormData.amountPaid >= editFormData.totalAmount &&
+                      editFormData.totalAmount > 0
+                        ? "#f0fdf4"
+                        : editFormData.amountPaid > 0
+                        ? "#fffbeb"
+                        : "#fef2f2",
+                    border: `1px solid ${
+                      editFormData.amountPaid >= editFormData.totalAmount &&
+                      editFormData.totalAmount > 0
+                        ? "#bbf7d0"
+                        : editFormData.amountPaid > 0
+                        ? "#fde68a"
+                        : "#fecaca"
+                    }`,
+                    padding: "12px 14px",
+                    borderRadius: 10,
+                    fontSize: 12.5,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 10,
                   }}
                 >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      color: "#166534",
-                    }}
-                  >
-                    <span>Remaining Balance:</span>
-                    <strong>
+                  <div>
+                    <span style={{ color: "#475569", display: "block", fontSize: 11.5 }}>
+                      Remaining Balance Due
+                    </span>
+                    <strong style={{ fontSize: 15, color: "#0f172a" }}>
                       ₦
                       {Math.max(
                         0,
@@ -2209,58 +2701,249 @@ export default function Sales() {
                       ).toLocaleString()}
                     </strong>
                   </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      color: "#166534",
-                      marginTop: 4,
-                    }}
-                  >
-                    <span>Calculated Settlement:</span>
-                    <strong style={{ textTransform: "uppercase" }}>
+
+                  <div style={{ textAlign: "right" }}>
+                    <span style={{ color: "#475569", display: "block", fontSize: 11.5 }}>
+                      Calculated Payment Status
+                    </span>
+                    <strong
+                      style={{
+                        fontSize: 12.5,
+                        textTransform: "uppercase",
+                        color:
+                          editFormData.amountPaid >= editFormData.totalAmount &&
+                          editFormData.totalAmount > 0
+                            ? "#15803d"
+                            : editFormData.amountPaid > 0
+                            ? "#b45309"
+                            : "#b91c1c",
+                      }}
+                    >
                       {editFormData.amountPaid >= editFormData.totalAmount &&
                       editFormData.totalAmount > 0
-                        ? "Paid (Complete)"
+                        ? "✓ Paid in Full"
                         : editFormData.amountPaid > 0
-                        ? "Partially Paid"
-                        : "Credit (Unpaid)"}
+                        ? "◐ Partially Paid"
+                        : "● Credit (Unpaid)"}
                     </strong>
                   </div>
                 </div>
 
-                {/* 6. Notes */}
-                <div className="tgt-field-group">
-                  <span className="tgt-field-label">Notes (Optional)</span>
+                {/* Row 5: Mandatory Reason for Edit / Update (Audit Trail) */}
+                <div
+                  style={{
+                    padding: "14px",
+                    borderRadius: 12,
+                    background: "#f8fafc",
+                    border: `1px solid ${editReasonError ? "#f87171" : "#cbd5e1"}`,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                    <label
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 800,
+                        color: "#0f172a",
+                        textTransform: "uppercase",
+                        letterSpacing: "0.03em",
+                      }}
+                    >
+                      Reason for Updating Sale Record *
+                    </label>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        color: "#059669",
+                        background: "#ecfdf5",
+                        border: "1px solid #a7f3d0",
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                      }}
+                    >
+                      Required for Audit Trail
+                    </span>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                      gap: 10,
+                    }}
+                  >
+                    <div>
+                      <span style={{ display: "block", fontSize: 11, fontWeight: 600, color: "#475569", marginBottom: 4 }}>
+                        Amendment Category
+                      </span>
+                      <select
+                        value={editFormData.editReasonCategory}
+                        onChange={(e) =>
+                          setEditFormData((prev) => ({
+                            ...prev,
+                            editReasonCategory: e.target.value,
+                          }))
+                        }
+                        style={{
+                          width: "100%",
+                          height: 38,
+                          padding: "0 10px",
+                          borderRadius: 8,
+                          border: "1px solid #cbd5e1",
+                          fontSize: 13,
+                          color: "#0f172a",
+                          background: "#ffffff",
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        <option value="Payment Settlement Update">Payment Settlement / Balance Collected</option>
+                        <option value="Quantity Correction">Quantity / Unit Count Correction</option>
+                        <option value="Price Tier Adjustment">Price Tier / Amount Adjustment</option>
+                        <option value="Wrong Outlet Selected">Outlet / Customer Correction</option>
+                        <option value="Product Selection Fix">Beverage Product Correction</option>
+                        <option value="Sale Date Correction">Sale Date Correction</option>
+                        <option value="Other Correction">Other Amendment</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <span style={{ display: "block", fontSize: 11, fontWeight: 600, color: "#475569", marginBottom: 4 }}>
+                        Detailed Explanation *
+                      </span>
+                      <input
+                        type="text"
+                        value={editFormData.editReasonText}
+                        onChange={(e) => {
+                          setEditFormData((prev) => ({
+                            ...prev,
+                            editReasonText: e.target.value,
+                          }));
+                          if (editReasonError) setEditReasonError("");
+                        }}
+                        placeholder="e.g. Customer paid remaining balance via transfer"
+                        required
+                        style={{
+                          width: "100%",
+                          height: 38,
+                          padding: "0 11px",
+                          borderRadius: 8,
+                          border: `1px solid ${editReasonError ? "#ef4444" : "#cbd5e1"}`,
+                          fontSize: 13,
+                          color: "#0f172a",
+                          background: "#ffffff",
+                          boxSizing: "border-box",
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {editReasonError && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: "#dc2626",
+                      }}
+                    >
+                      <AlertCircle size={14} />
+                      <span>{editReasonError}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Row 6: Notes / Existing Audit Log */}
+                <div>
+                  <label
+                    style={{
+                      display: "block",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: "#334155",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Transaction Notes &amp; Audit History (Optional)
+                  </label>
                   <input
                     type="text"
-                    className="targets-select-filter"
                     value={editFormData.notes}
                     onChange={(e) =>
                       setEditFormData((prev) => ({ ...prev, notes: e.target.value }))
                     }
                     placeholder="Transaction remarks or invoice notes"
+                    style={{
+                      width: "100%",
+                      height: 40,
+                      padding: "0 12px",
+                      borderRadius: 9,
+                      border: "1px solid #cbd5e1",
+                      fontSize: 13.5,
+                      color: "#0f172a",
+                      background: "#ffffff",
+                      boxSizing: "border-box",
+                    }}
                   />
                 </div>
               </div>
 
               {/* Modal Footer */}
-              <div className="tgt-modal-footer">
+              <div
+                style={{
+                  padding: "14px 22px",
+                  background: "#f8fafc",
+                  borderTop: "1px solid #e2e8f0",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "flex-end",
+                  gap: 10,
+                  flexShrink: 0,
+                }}
+              >
                 <button
                   type="button"
-                  className="btn-secondary-target"
                   onClick={() => setEditingSale(null)}
-                  style={{ padding: "9px 14px" }}
+                  disabled={isSubmittingEdit}
+                  style={{
+                    height: 40,
+                    padding: "0 16px",
+                    borderRadius: 9,
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="tgt-submit-btn"
-                  style={{ width: "auto", minWidth: 140 }}
                   disabled={isSubmittingEdit}
+                  style={{
+                    height: 40,
+                    padding: "0 20px",
+                    borderRadius: 9,
+                    border: "none",
+                    background: "linear-gradient(135deg, #064e3b 0%, #075544 100%)",
+                    color: "#ffffff",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: isSubmittingEdit ? "not-allowed" : "pointer",
+                    boxShadow: "0 4px 12px rgba(7, 85, 68, 0.25)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
                 >
-                  {isSubmittingEdit ? "Saving..." : "Save Changes"}
+                  <Check size={15} />
+                  <span>{isSubmittingEdit ? "Saving Changes…" : "Save Changes"}</span>
                 </button>
               </div>
             </form>

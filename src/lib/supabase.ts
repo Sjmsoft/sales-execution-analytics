@@ -13,5 +13,12 @@ if (!supabaseAnonKey) {
 
 export const supabase = createClient(
   supabaseUrl,
-  supabaseAnonKey
+  supabaseAnonKey,
+  {
+    auth: {
+      experimental: {
+        passkey: true,
+      },
+    } as Record<string, unknown>,
+  }
 );

@@ -258,6 +258,7 @@
 .pen-showcase-hero h2 .highlight-gradient {
   background: linear-gradient(120deg, #34d399 0%, #60a5fa 100%);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
@@ -834,13 +835,15 @@
 
 .pen-modal-cancel {
   flex: 1;
-  height: 42px;
+  min-height: 42px;
+  padding: 0 14px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.06);
   color: #cbd5e1;
   border-radius: 10px;
   font-weight: 600;
   font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.2s;
 }
@@ -852,15 +855,17 @@
 
 .pen-modal-submit {
   flex: 1.3;
-  height: 42px;
+  min-height: 42px;
+  padding: 0 16px;
   border: none;
   background: linear-gradient(135deg, #059669 0%, #0284c7 100%);
   color: #ffffff;
   border-radius: 10px;
   font-weight: 700;
   font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;

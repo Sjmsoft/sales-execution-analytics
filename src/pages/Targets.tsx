@@ -599,16 +599,43 @@ export default function Targets() {
       setSelectedStaffIds([]);
       setDrinkRows([{ id: "row-1", drinkId: "", unit: "Cases", qty: 20 }]);
 
-      addNotification({
-        title: `🎯 Target Created: ${validDrinks.length > 1 ? `${validDrinks.length} Products Bundled` : validDrinks[0].drinkName}`,
-        message: `Assigned to ${chosenStaff.length} staff member(s). Target cycle: ${createTargetType}.`,
-        type: "target",
-        priority: "normal",
-        sender: staff?.name || "Administrator",
-        link: "/targets",
-        actionLabel: "View Targets",
-        category: "Targets",
-      });
+      const productSummary =
+        validDrinks.length > 1
+          ? `${validDrinks.length} Products Bundled`
+          : validDrinks[0].drinkName;
+
+      // Dispatch an individual target notification to each assigned staff member + a summary to the creator
+      for (const s of chosenStaff) {
+        addNotification({
+          title: `🎯 New Sales Target Assigned: ${productSummary}`,
+          message: `You have been assigned a ${createTargetType} target (${validDrinks
+            .map((d) => `${d.quantity} ${d.unit} of ${d.drinkName}`)
+            .join(", ")}).`,
+          type: "target",
+          priority: "high",
+          sender: staff?.name || "Sales Management",
+          senderId: staff?.id,
+          recipientId: s.id,
+          link: "/targets",
+          actionLabel: "View My Targets",
+          category: "Targets",
+        });
+      }
+
+      if (staff?.id && !chosenStaff.some((s) => s.id === staff.id)) {
+        addNotification({
+          title: `🎯 Target Created: ${productSummary}`,
+          message: `Assigned to ${chosenStaff.map((s) => s.name).join(", ")}. Target cycle: ${createTargetType}.`,
+          type: "target",
+          priority: "normal",
+          sender: staff?.name || "Administrator",
+          senderId: staff.id,
+          recipientId: staff.id,
+          link: "/targets",
+          actionLabel: "View Targets",
+          category: "Targets",
+        });
+      }
 
       setNotificationToast(
         `Successfully created ${validDrinks.length * chosenStaff.length} target(s) across ${chosenStaff.length} staff member(s). Notification dispatched!`
@@ -651,12 +678,27 @@ export default function Targets() {
     setPushLogs(updated);
     setPushModalOpen(false);
 
+    const mappedTargetRole =
+      pushRecipientRole === "All"
+        ? null
+        : pushRecipientRole.toLowerCase().includes("brand")
+        ? "brand_ambassador"
+        : pushRecipientRole.toLowerCase().includes("vsr") || pushRecipientRole.toLowerCase().includes("van")
+        ? "vsr"
+        : pushRecipientRole.toLowerCase().includes("executive")
+        ? "sales_executive"
+        : pushRecipientRole.toLowerCase().includes("regional")
+        ? "regional_sales_manager"
+        : null;
+
     addNotification({
       title: `🎯 Target Quota Broadcast: ${pushTemplate}`,
       message: `Dispatched to ${targetStaffNames.length} team members via ${pushNotificationType}. Target cycle: Weekly Cases.`,
       type: "target",
       priority: "high",
       sender: staff?.name || "National Sales Manager",
+      senderId: staff?.id,
+      targetRole: mappedTargetRole,
       link: "/targets",
       actionLabel: "View Targets",
       category: "Targets",

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Pencil, Plus, Printer, Trash2, X } from "lucide-react";
+import { Mail, Pencil, Plus, Printer, Trash2, X } from "lucide-react";
 import type { Sale } from "../../services/salesService";
 import penEdgeLogo from "../../assets/pen-edge-logo.png";
 
@@ -13,6 +13,7 @@ export type InvoiceOutletInfo = {
   region_id?: string | null;
   contact_person_name?: string | null;
   contact_person_phone?: string | null;
+  contact_person_email?: string | null;
 };
 
 type InvoiceLineItem = {
@@ -28,9 +29,11 @@ type PenEdgeInvoiceModalProps = {
   allSales?: Sale[];
   outletsList?: InvoiceOutletInfo[];
   isAdmin?: boolean;
+  canEditSale?: boolean;
   onClose: () => void;
   onEditSale?: (sale: Sale) => void;
   onDeleteSale?: (sale: Sale) => void;
+  onEmailSale?: (sale: Sale) => void;
 };
 
 function formatInvoiceDateDdMmYyyy(dateStr?: string | null): string {
@@ -611,9 +614,11 @@ export function PenEdgeInvoiceModal({
   allSales = [],
   outletsList = [],
   isAdmin = false,
+  canEditSale = false,
   onClose,
   onEditSale,
   onDeleteSale,
+  onEmailSale,
 }: PenEdgeInvoiceModalProps) {
   const printSheetRef = useRef<HTMLDivElement>(null);
 
@@ -1255,6 +1260,27 @@ export function PenEdgeInvoiceModal({
           </div>
 
           <div className="pe-action-buttons-group">
+            {onEmailSale && (
+              <button
+                type="button"
+                className="receipt-btn"
+                style={{
+                  background: "#ecfdf5",
+                  border: "1px solid #a7f3d0",
+                  color: "#065f46",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  fontWeight: 600,
+                }}
+                onClick={() => onEmailSale(sale)}
+                title="Email this sales invoice to the customer"
+              >
+                <Mail size={15} />
+                <span>Email Invoice</span>
+              </button>
+            )}
+
             <button
               type="button"
               className="receipt-btn receipt-print-btn"
@@ -1264,7 +1290,7 @@ export function PenEdgeInvoiceModal({
               <span>Print / Save PDF</span>
             </button>
 
-            {isAdmin && onEditSale && (
+            {(isAdmin || canEditSale) && onEditSale && (
               <button
                 type="button"
                 className="receipt-btn"

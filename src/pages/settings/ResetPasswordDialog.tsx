@@ -197,6 +197,8 @@ export function ResetPasswordDialog({ user, onClose }: ResetPasswordDialogProps)
           message: `Temporary password set for ${user.name} (${user.email}). Ready to dispatch via Email, WhatsApp, or SMS.`,
           type: "system",
           priority: "high",
+          targetRole: "administrator",
+          category: "SECURITY",
         });
       } else {
         setStatusMsg({ type: "error", text: res.message });
@@ -223,6 +225,8 @@ export function ResetPasswordDialog({ user, onClose }: ResetPasswordDialogProps)
           message: `Password recovery link was emailed to ${user.email}.`,
           type: "system",
           priority: "high",
+          targetRole: "administrator",
+          category: "SECURITY",
         });
       } else {
         setStatusMsg({ type: "error", text: res.message });

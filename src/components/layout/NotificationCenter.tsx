@@ -10,6 +10,7 @@ import {
   Radio,
   ClipboardCheck,
   CheckCircle2,
+  MapPin,
   ChevronRight,
   Settings,
   Sparkles,
@@ -23,6 +24,7 @@ import {
   clearNotification,
   clearAllNotifications,
   subscribeNotifications,
+  syncNotificationsForUser,
   type NotificationItem,
   type NotificationType,
 } from "../../services/notificationService";
@@ -54,6 +56,8 @@ function getNotificationIcon(type: NotificationType) {
       return <Radio size={16} />;
     case "sale":
       return <CheckCircle2 size={16} />;
+    case "visit":
+      return <MapPin size={16} />;
     case "attendance":
       return <ClipboardCheck size={16} />;
     case "system":
@@ -66,11 +70,6 @@ export default function NotificationCenter() {
   const navigate = useNavigate();
   const { staff, role } = useAuth();
   const roleKey = (role?.key || staff?.user_roles?.key || staff?.assigned_role || "").toLowerCase();
-  const isAdmin =
-    roleKey === "administrator" ||
-    roleKey === "admin" ||
-    roleKey === "a0000000-0000-4000-8000-000000000001" ||
-    role?.hierarchy_level === 1;
 
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"all" | "unread">("all");
@@ -82,6 +81,22 @@ export default function NotificationCenter() {
   );
 
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Hydrate user-scoped notifications from Supabase on login/context change
+  useEffect(() => {
+    if (!staff?.id) return;
+    const assignedRegs = Array.isArray((staff as any)?.assigned_regions)
+      ? (staff as any).assigned_regions
+      : staff?.region
+      ? [staff.region]
+      : [];
+    void syncNotificationsForUser({
+      userId: staff.id,
+      roleKey,
+      region: staff.region || "National",
+      assignedRegions: assignedRegs,
+    });
+  }, [staff?.id, staff?.region, roleKey]);
 
   // Sync state on change
   useEffect(() => {
@@ -333,17 +348,15 @@ export default function NotificationCenter() {
               <ChevronRight size={13} />
             </Link>
 
-            {isAdmin && (
-              <Link
-                to="/settings?tab=notifications"
-                className="notif-settings-link"
-                onClick={() => setIsOpen(false)}
-                title="Alert Preferences"
-              >
-                <Settings size={13} />
-                <span>Settings</span>
-              </Link>
-            )}
+            <Link
+              to="/settings?tab=notifications"
+              className="notif-settings-link"
+              onClick={() => setIsOpen(false)}
+              title="Alert Preferences"
+            >
+              <Settings size={13} />
+              <span>Preferences</span>
+            </Link>
           </div>
         </div>
       )}

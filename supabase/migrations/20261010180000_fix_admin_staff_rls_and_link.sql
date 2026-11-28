@@ -8,9 +8,7 @@
 -- 4. Creates security-definer RPC function link_current_user_staff() to safely link auth_user_id.
 -- 5. Auto-links existing staff rows to auth.users and guarantees administrator role assignment.
 
--- 1. Drop existing overloaded functions
-drop function if exists public.is_admin();
-drop function if exists public.is_admin(uuid);
+-- 1. Keep existing overloaded functions intact (use CREATE OR REPLACE below to preserve dependent policies)
 
 -- 2. Define robust is_admin function
 create or replace function public.is_admin(p_auth_id uuid default auth.uid())

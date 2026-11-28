@@ -667,9 +667,11 @@ export async function updateSale(
       const { error } = await supabase.from("sales").update(payload).eq("id", id);
       if (error) {
         console.warn("Supabase sales update notice:", error);
+        throw new Error(error.message || "Failed to update sale in database.");
       }
     } catch (err) {
       console.warn("Notice: remote sales update failed:", err);
+      throw err;
     }
   }
 

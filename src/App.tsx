@@ -62,7 +62,7 @@ function BaRestrictedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function ApplicationRoutes() {
-  const { user, staff, role } = useAuth();
+  const { user, staff, role, isPasswordRecovery, mustChangePassword } = useAuth();
   const roleKey = (role?.key || staff?.user_roles?.key || staff?.assigned_role || "").toLowerCase();
   const isBA = roleKey === "brand_ambassador" || roleKey === "ba" || roleKey === "vsr";
   const isExecutive =
@@ -79,8 +79,15 @@ function ApplicationRoutes() {
       <Route
         path="/login"
         element={
-          user ? (
-            <Navigate to="/welcome" replace />
+          user && !isPasswordRecovery ? (
+            <Navigate
+              to={
+                mustChangePassword
+                  ? "/settings?tab=security&forceChange=1"
+                  : "/welcome"
+              }
+              replace
+            />
           ) : (
             <Login />
           )
@@ -90,8 +97,14 @@ function ApplicationRoutes() {
       <Route
         path="/welcome"
         element={
-          user ? (
-            <WelcomeLandingPage />
+          isPasswordRecovery ? (
+            <Navigate to="/login?reset=recovery" replace />
+          ) : user ? (
+            mustChangePassword ? (
+              <Navigate to="/settings?tab=security&forceChange=1" replace />
+            ) : (
+              <WelcomeLandingPage />
+            )
           ) : (
             <Navigate to="/login" replace />
           )
@@ -101,7 +114,10 @@ function ApplicationRoutes() {
       <Route
         path="/*"
         element={
-          <ProtectedRoute>
+          isPasswordRecovery ? (
+            <Navigate to="/login?reset=recovery" replace />
+          ) : (
+            <ProtectedRoute>
             <AppLayout>
               <Routes>
                 {/* Executive Command Center: Admin, NSM, and HR only */}
@@ -274,6 +290,7 @@ function ApplicationRoutes() {
               </Routes>
             </AppLayout>
           </ProtectedRoute>
+          )
         }
       />
     </Routes>

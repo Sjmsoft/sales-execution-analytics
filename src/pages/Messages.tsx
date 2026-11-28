@@ -56,30 +56,43 @@ import {
   getEffectiveRolePermission,
   isNationalLeadershipRole,
   doRegionsOverlap,
+  normalizeCommRoleKey,
   type MessagingModuleSettings,
   type ChatUser,
   type ChatMessage,
   type Conversation,
   type MessageAttachment,
 } from "../services/messagingService";
+import { isAdminRole } from "../services/dataScopeService";
 import { getCurrentPosition } from "./visits/visitsUtils";
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Failed to read file data URL"));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error("FileReader error"));
+    reader.readAsDataURL(blob);
+  });
+}
 
 export default function Messages() {
   const navigate = useNavigate();
   const { staff, role } = useAuth();
   const currentUserId = staff?.id || "current-user";
-  const currentUserRole = (
+  const currentUserRole = normalizeCommRoleKey(
     role?.key ||
-    staff?.user_roles?.key ||
-    staff?.assigned_role ||
-    "brand_ambassador"
-  ).toLowerCase();
+      staff?.user_roles?.key ||
+      staff?.assigned_role ||
+      "brand_ambassador"
+  );
 
-  const isAdmin =
-    currentUserRole === "administrator" ||
-    currentUserRole === "admin" ||
-    currentUserRole === "a0000000-0000-4000-8000-000000000001" ||
-    role?.hierarchy_level === 1;
+  const isAdmin = isAdminRole(staff, role);
 
   const isManagement = [
     "administrator",
@@ -218,12 +231,23 @@ export default function Messages() {
       }
     });
 
+    const unsubPresence = messagingEvents.on("presence_updated", (onlineIds: string[]) => {
+      const onlineSet = new Set(onlineIds);
+      setUsers((prev) =>
+        prev.map((u) => ({
+          ...u,
+          status: onlineSet.has(u.id) || u.id === currentUserId ? "online" : "offline",
+        }))
+      );
+    });
+
     return () => {
       unsubMsg();
       unsubConvs();
       unsubMsgs();
+      unsubPresence();
     };
-  }, [selectedConvId]);
+  }, [selectedConvId, currentUserId]);
 
   // Sync module settings changes in real time
   useEffect(() => {
@@ -545,27 +569,26 @@ export default function Messages() {
           }
         };
 
-        mediaRecorder.onstop = () => {
-          stream.getTracks().forEach((track) => track.stop());
-          if (audioChunksRef.current.length > 0) {
-            const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-            const blobUrl = URL.createObjectURL(blob);
-            recordedBlobUrlRef.current = blobUrl;
-          }
-        };
-
         mediaRecorder.start();
+      } else {
+        setIsRecordingVoice(false);
+        alert("Microphone recording is not supported in this browser.");
       }
-    } catch (err) {
-      console.warn("Microphone access denied or simulated:", err);
+    } catch {
+      setIsRecordingVoice(false);
+      alert("Microphone permission was denied. Please enable microphone access to record voice notes.");
     }
   }
 
   function handleCancelVoiceRecording() {
     setIsRecordingVoice(false);
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+    const recorder = mediaRecorderRef.current;
+    if (recorder) {
       try {
-        mediaRecorderRef.current.stop();
+        if (recorder.state === "recording") {
+          recorder.stop();
+        }
+        recorder.stream?.getTracks().forEach((tr) => tr.stop());
       } catch {}
     }
     audioChunksRef.current = [];
@@ -574,27 +597,49 @@ export default function Messages() {
 
   async function handleFinishVoiceRecording() {
     setIsRecordingVoice(false);
-    const secs = recordDuration || 3;
+    const secs = Math.max(1, recordDuration || 1);
+    const recorder = mediaRecorderRef.current;
 
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+    const finalizeAndSend = async (blob: Blob | null) => {
+      if (!blob || blob.size === 0) {
+        alert("No audio was captured. Please check your microphone and try again.");
+        return;
+      }
       try {
-        mediaRecorderRef.current.stop();
-      } catch {}
-    }
+        const dataUrl = await readBlobAsDataUrl(blob);
+        const voiceAttachment: MessageAttachment = {
+          id: `voice-${Date.now()}`,
+          name: `Voice Note (${secs}s)`,
+          type: "audio",
+          url: dataUrl,
+          size: `${Math.max(1, Math.round(blob.size / 1024))} KB`,
+          data: { durationSecs: secs },
+        };
+        await handleSendMessage(`🎤 Voice Note (${secs}s)`, [voiceAttachment], "voice_note");
+      } catch {
+        alert("Could not encode recorded voice note.");
+      }
+    };
 
-    setTimeout(async () => {
-      const audioUrl = recordedBlobUrlRef.current || "#";
-      const voiceAttachment: MessageAttachment = {
-        id: `voice-${Date.now()}`,
-        name: `Voice Note (${secs}s)`,
-        type: "audio",
-        url: audioUrl,
-        size: `${Math.max(12, secs * 16)} KB`,
-        data: { durationSecs: secs },
+    if (recorder && recorder.state === "recording") {
+      recorder.onstop = () => {
+        recorder.stream?.getTracks().forEach((track) => track.stop());
+        const mimeType = recorder.mimeType || "audio/webm";
+        const blob =
+          audioChunksRef.current.length > 0
+            ? new Blob(audioChunksRef.current, { type: mimeType })
+            : null;
+        void finalizeAndSend(blob);
       };
-
-      await handleSendMessage(`🎤 Voice Note (${secs}s)`, [voiceAttachment], "voice_note");
-    }, 150);
+      try {
+        recorder.stop();
+      } catch {
+        recorder.stream?.getTracks().forEach((track) => track.stop());
+      }
+    } else if (audioChunksRef.current.length > 0) {
+      const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+      await finalizeAndSend(blob);
+    }
   }
 
   function stopCurrentPlayback() {
@@ -620,91 +665,38 @@ export default function Messages() {
     }
 
     stopCurrentPlayback();
+
+    if (!url || url === "#" || url.length <= 5) {
+      alert("This voice note audio file is no longer available.");
+      return;
+    }
+
     setPlayingVoiceId(attachmentId);
     setPlaybackProgress((prev) => ({ ...prev, [attachmentId]: 0 }));
 
-    const maxSec = durationSecs || 3;
+    const audio = new Audio(url);
+    activeAudioRef.current = audio;
 
-    if (url && url !== "#" && !url.startsWith("http://localhost") && url.length > 5) {
-      const audio = new Audio(url);
-      activeAudioRef.current = audio;
+    audio.ontimeupdate = () => {
+      setPlaybackProgress((prev) => ({
+        ...prev,
+        [attachmentId]: Math.min(durationSecs || 60, Math.floor(audio.currentTime)),
+      }));
+    };
 
-      audio.ontimeupdate = () => {
-        setPlaybackProgress((prev) => ({
-          ...prev,
-          [attachmentId]: Math.floor(audio.currentTime),
-        }));
-      };
-
-      audio.onended = () => {
-        stopCurrentPlayback();
-      };
-
-      audio.onerror = () => {
-        playSynthesizedVoiceNote(attachmentId, maxSec);
-      };
-
-      audio.play().catch(() => {
-        playSynthesizedVoiceNote(attachmentId, maxSec);
-      });
-    } else {
-      playSynthesizedVoiceNote(attachmentId, maxSec);
-    }
-  }
-
-  function playSynthesizedVoiceNote(attachmentId: string, maxSec: number) {
-    try {
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioContextClass) return;
-      const ctx = new AudioContextClass();
-      if (ctx.state === "suspended") void ctx.resume();
-
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
-
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(145, now + 0.12);
-      for (let t = 0.2; t < maxSec; t += 0.25) {
-        osc.frequency.setValueAtTime(135 + Math.sin(t * 5) * 30, now + t);
-      }
-
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(950, now);
-      filter.Q.setValueAtTime(3.5, now);
-
-      gain.gain.setValueAtTime(0.05, now + 0.12);
-      gain.gain.setValueAtTime(0.05, now + maxSec - 0.1);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + maxSec);
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start(now + 0.12);
-      osc.stop(now + maxSec);
-
-      synthAudioRef.current = {
-        stop: () => {
-          try {
-            osc.stop();
-            void ctx.close();
-          } catch {}
-        },
-      };
-
-      let elapsed = 0;
-      playbackTimerRef.current = window.setInterval(() => {
-        elapsed += 1;
-        setPlaybackProgress((prev) => ({ ...prev, [attachmentId]: elapsed }));
-        if (elapsed >= maxSec) {
-          stopCurrentPlayback();
-        }
-      }, 1000);
-    } catch {
+    audio.onended = () => {
       stopCurrentPlayback();
-    }
+    };
+
+    audio.onerror = () => {
+      stopCurrentPlayback();
+      alert("Unable to play this voice note on your device.");
+    };
+
+    audio.play().catch(() => {
+      stopCurrentPlayback();
+      alert("Unable to start audio playback.");
+    });
   }
 
   // Handle calls
@@ -860,19 +852,21 @@ export default function Messages() {
 
                 {sidebarMenuOpen && (
                   <div className="msg-dropdown-menu">
-                    {isManagement && moduleSettings.broadcastRolesAllowed.includes(currentUserRole) && (
-                      <button
-                        type="button"
-                        className="msg-dropdown-item"
-                        onClick={() => {
-                          setSidebarMenuOpen(false);
-                          setBroadcastModalOpen(true);
-                        }}
-                      >
-                        <Radio size={14} color="#d97706" />
-                        <span>Send Broadcast</span>
-                      </button>
-                    )}
+                    {isManagement &&
+                      (myRolePermission.canBroadcast ||
+                        moduleSettings.broadcastRolesAllowed.includes(currentUserRole)) && (
+                        <button
+                          type="button"
+                          className="msg-dropdown-item"
+                          onClick={() => {
+                            setSidebarMenuOpen(false);
+                            setBroadcastModalOpen(true);
+                          }}
+                        >
+                          <Radio size={14} color="#d97706" />
+                          <span>Send Broadcast</span>
+                        </button>
+                      )}
                     <button
                       type="button"
                       className="msg-dropdown-item"
@@ -1301,10 +1295,59 @@ export default function Messages() {
                                           : `${att.data?.durationSecs || 3}s`}
                                       </span>
                                     </div>
+                                  ) : att.type === "image" && att.url && att.url !== "#" ? (
+                                    <div className="msg-image-card" style={{ marginTop: 6 }}>
+                                      <a
+                                        href={att.url}
+                                        download={att.name}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        style={{ display: "block", textDecoration: "none" }}
+                                      >
+                                        <img
+                                          src={att.url}
+                                          alt={att.name}
+                                          style={{
+                                            maxWidth: 240,
+                                            maxHeight: 200,
+                                            borderRadius: 10,
+                                            objectFit: "cover",
+                                            display: "block",
+                                            border: "1px solid rgba(148, 163, 184, 0.25)",
+                                          }}
+                                        />
+                                        <span
+                                          style={{
+                                            display: "inline-block",
+                                            fontSize: 11,
+                                            marginTop: 4,
+                                            opacity: 0.85,
+                                          }}
+                                        >
+                                          {att.name} {att.size ? `(${att.size})` : ""}
+                                        </span>
+                                      </a>
+                                    </div>
                                   ) : (
                                     <div className="msg-file-card">
                                       <FileText size={15} />
-                                      <span>{att.name}</span>
+                                      {att.url && att.url !== "#" ? (
+                                        <a
+                                          href={att.url}
+                                          download={att.name}
+                                          style={{
+                                            color: "inherit",
+                                            textDecoration: "underline",
+                                            fontWeight: 500,
+                                          }}
+                                        >
+                                          {att.name} {att.size ? `(${att.size})` : ""}
+                                        </a>
+                                      ) : (
+                                        <span>
+                                          {att.name} {att.size ? `(${att.size})` : ""}
+                                        </span>
+                                      )}
                                     </div>
                                   )}
                                 </div>
@@ -1431,18 +1474,28 @@ export default function Messages() {
                             ref={fileInputRef}
                             type="file"
                             style={{ display: "none" }}
-                            onChange={(e) => {
+                            onChange={async (e) => {
                               const file = e.target.files?.[0];
+                              e.target.value = "";
                               if (file) {
-                                void handleSendMessage(`📎 Document: ${file.name}`, [
-                                  {
-                                    id: `file-${Date.now()}`,
-                                    name: file.name,
-                                    type: "document",
-                                    url: "#",
-                                    size: `${Math.round(file.size / 1024)} KB`,
-                                  },
-                                ]);
+                                if (file.size > 5 * 1024 * 1024) {
+                                  alert("Document size must be under 5 MB.");
+                                  return;
+                                }
+                                try {
+                                  const dataUrl = await readBlobAsDataUrl(file);
+                                  await handleSendMessage(`📎 Document: ${file.name}`, [
+                                    {
+                                      id: `file-${Date.now()}`,
+                                      name: file.name,
+                                      type: "document",
+                                      url: dataUrl,
+                                      size: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+                                    },
+                                  ]);
+                                } catch {
+                                  alert("Unable to attach file.");
+                                }
                               }
                             }}
                           />
@@ -1451,18 +1504,28 @@ export default function Messages() {
                             type="file"
                             accept="image/*"
                             style={{ display: "none" }}
-                            onChange={(e) => {
+                            onChange={async (e) => {
                               const file = e.target.files?.[0];
+                              e.target.value = "";
                               if (file) {
-                                void handleSendMessage(`🖼️ Photo: ${file.name}`, [
-                                  {
-                                    id: `img-${Date.now()}`,
-                                    name: file.name,
-                                    type: "image",
-                                    url: "#",
-                                    size: `${Math.round(file.size / 1024)} KB`,
-                                  },
-                                ]);
+                                if (file.size > 5 * 1024 * 1024) {
+                                  alert("Image size must be under 5 MB.");
+                                  return;
+                                }
+                                try {
+                                  const dataUrl = await readBlobAsDataUrl(file);
+                                  await handleSendMessage(`🖼️ Photo: ${file.name}`, [
+                                    {
+                                      id: `img-${Date.now()}`,
+                                      name: file.name,
+                                      type: "image",
+                                      url: dataUrl,
+                                      size: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+                                    },
+                                  ]);
+                                } catch {
+                                  alert("Unable to attach photo.");
+                                }
                               }
                             }}
                           />

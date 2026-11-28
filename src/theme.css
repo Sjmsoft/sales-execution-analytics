@@ -4032,7 +4032,54 @@ html.dark .vdb-outlet-meta span {
 [data-theme="dark"] .visits-filter-suite,
 html.dark .visits-filter-suite {
   background: var(--surface-bg) !important;
-  border-bottom: 1px solid var(--border-subtle) !important;
+  border-color: var(--border-subtle) !important;
+}
+
+[data-theme="dark"] .visits-date-presets,
+html.dark .visits-date-presets {
+  background: var(--surface-subtle) !important;
+  border-color: var(--border-default) !important;
+}
+
+[data-theme="dark"] .visits-preset-caption,
+html.dark .visits-preset-caption {
+  color: var(--text-muted) !important;
+}
+
+[data-theme="dark"] .visits-preset-pill,
+html.dark .visits-preset-pill {
+  color: var(--text-muted) !important;
+}
+
+[data-theme="dark"] .visits-preset-pill:hover,
+html.dark .visits-preset-pill:hover {
+  background: var(--surface-hover) !important;
+  color: var(--text-main) !important;
+}
+
+[data-theme="dark"] .visits-preset-pill.active,
+html.dark .visits-preset-pill.active {
+  background: #059669 !important;
+  border-color: #059669 !important;
+  color: #ffffff !important;
+}
+
+[data-theme="dark"] .visits-active-chips-bar,
+html.dark .visits-active-chips-bar {
+  border-top-color: var(--border-subtle) !important;
+}
+
+[data-theme="dark"] .visits-active-chip,
+html.dark .visits-active-chip {
+  background: rgba(16, 185, 129, 0.14) !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
+  color: #6ee7b7 !important;
+}
+
+[data-theme="dark"] .visits-active-chip button,
+html.dark .visits-active-chip button {
+  background: rgba(16, 185, 129, 0.2) !important;
+  color: #6ee7b7 !important;
 }
 
 [data-theme="dark"] .date-picker-row,
@@ -4082,16 +4129,76 @@ html.dark .clear-filters-btn:hover {
 }
 
 [data-theme="dark"] .visits-select-wrapper select,
-html.dark .visits-select-wrapper select {
+html.dark .visits-select-wrapper select,
+[data-theme="dark"] .visits-searchable-trigger,
+html.dark .visits-searchable-trigger {
   background: var(--surface-subtle) !important;
   border: 1px solid var(--border-default) !important;
   color: var(--text-main) !important;
 }
 
 [data-theme="dark"] .visits-select-wrapper select:hover,
-html.dark .visits-select-wrapper select:hover {
+html.dark .visits-select-wrapper select:hover,
+[data-theme="dark"] .visits-searchable-trigger:hover,
+html.dark .visits-searchable-trigger:hover {
   background: var(--surface-hover) !important;
   border-color: var(--accent-mint) !important;
+}
+
+[data-theme="dark"] .visits-filter-field.filter-active .visits-searchable-trigger,
+html.dark .visits-filter-field.filter-active .visits-searchable-trigger {
+  background: rgba(16, 185, 129, 0.14) !important;
+  border-color: rgba(16, 185, 129, 0.45) !important;
+  color: #6ee7b7 !important;
+}
+
+[data-theme="dark"] .visits-select-inline-clear,
+html.dark .visits-select-inline-clear {
+  background: rgba(16, 185, 129, 0.2) !important;
+  color: #6ee7b7 !important;
+}
+
+[data-theme="dark"] .visits-searchable-menu,
+html.dark .visits-searchable-menu {
+  background: var(--surface-bg) !important;
+  border-color: var(--border-default) !important;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45) !important;
+}
+
+[data-theme="dark"] .visits-searchable-input-row,
+html.dark .visits-searchable-input-row {
+  background: var(--surface-subtle) !important;
+  border-bottom-color: var(--border-subtle) !important;
+}
+
+[data-theme="dark"] .visits-searchable-input-row input,
+html.dark .visits-searchable-input-row input {
+  background: var(--surface-bg) !important;
+  border-color: var(--border-default) !important;
+  color: var(--text-main) !important;
+}
+
+[data-theme="dark"] .visits-searchable-option,
+html.dark .visits-searchable-option {
+  color: var(--text-main) !important;
+}
+
+[data-theme="dark"] .visits-searchable-option.highlighted,
+html.dark .visits-searchable-option.highlighted,
+[data-theme="dark"] .visits-searchable-option:hover,
+html.dark .visits-searchable-option:hover {
+  background: var(--surface-hover) !important;
+}
+
+[data-theme="dark"] .visits-searchable-option.selected,
+html.dark .visits-searchable-option.selected {
+  background: rgba(16, 185, 129, 0.16) !important;
+  color: #6ee7b7 !important;
+}
+
+[data-theme="dark"] .visits-searchable-empty,
+html.dark .visits-searchable-empty {
+  color: var(--text-muted) !important;
 }
 
 [data-theme="dark"] .visits-pagination-bar,

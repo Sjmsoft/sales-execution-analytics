@@ -1007,17 +1007,6 @@ export type PasswordResetRecord = {
   tempPasswordHint?: string;
 };
 
-function encodeTempPasswordHint(plain: string | undefined | null): string {
-  if (!plain) return "";
-  try {
-    return typeof btoa === "function"
-      ? btoa(encodeURIComponent(plain)).replace(/=+$/, "")
-      : "";
-  } catch {
-    return "";
-  }
-}
-
 function decodeTempPasswordHint(encoded: string | undefined | null): string | null {
   if (!encoded) return null;
   try {
@@ -1093,14 +1082,12 @@ export function packStaffTeamWithAuthMeta(
   team: string | null | undefined,
   passwordVerifier: string,
   mustChangeOnLogin: boolean,
-  tempPasswordHint?: string | null
+  _tempPasswordHint?: string | null
 ): string {
   const { cleanTeam } = unpackStaffTeamAuthMeta(team);
   const base = cleanTeam || "Field Execution Team";
-  const encodedHint = encodeTempPasswordHint(tempPasswordHint);
-  return encodedHint
-    ? `${base} ||pw:${passwordVerifier}:${mustChangeOnLogin ? "1" : "0"}:${encodedHint}`
-    : `${base} ||pw:${passwordVerifier}:${mustChangeOnLogin ? "1" : "0"}`;
+  // Never store reversible temporary password hints in public.staff.team
+  return `${base} ||pw:${passwordVerifier}:${mustChangeOnLogin ? "1" : "0"}`;
 }
 
 async function syncStaffPasswordMetaToSupabase(params: {
@@ -1396,15 +1383,97 @@ export function buildPasswordResetShareLinks(params: {
 }
 
 /**
- * Triggers an official password reset email to the user via Supabase Auth.
+ * Triggers an official password reset email to the user via the Brevo Edge Function
+ * (falling back to Supabase Auth's built-in mailer if Brevo is not configured).
  */
 export async function sendPasswordResetEmail(email: string): Promise<{ success: boolean; message: string }> {
   try {
     const cleanEmail = email.trim().toLowerCase();
+    const redirectTo = `${window.location.origin}/login?reset=recovery`;
+
+    // 1. Primary: Dispatch branded reset link via Brevo Edge Function (no 3-email/hr limit)
+    try {
+      const { data: fnData, error: fnErr } = await supabase.functions.invoke(
+        "send-sales-invoice",
+        {
+          body: {
+            action: "password_reset",
+            email: cleanEmail,
+            redirectTo,
+          },
+        }
+      );
+
+      const typedFn = (fnData || {}) as {
+        success?: boolean;
+        fallbackToSupabase?: boolean;
+        isIpBlocked?: boolean;
+        clientRelay?: {
+          apiKey: string;
+          payload: Record<string, unknown>;
+        };
+      };
+
+      if (!fnErr && typedFn.success === true) {
+        savePasswordResetRecord({
+          email: cleanEmail,
+          resetAt: new Date().toISOString(),
+          mustChangeOnLogin: false,
+          deliveryChannels: ["email_link"],
+        });
+        return {
+          success: true,
+          message: `Password reset email sent to ${email}.`,
+        };
+      }
+
+      // If Brevo's Authorised IPs blocked the Edge Function's cloud IPv6, relay the generated recovery link from the user's browser
+      if (
+        !fnErr &&
+        typedFn.clientRelay?.apiKey &&
+        typedFn.clientRelay?.payload
+      ) {
+        const relayRes = await fetch("https://api.brevo.com/v3/smtp/email", {
+          method: "POST",
+          headers: {
+            "api-key": typedFn.clientRelay.apiKey,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify(typedFn.clientRelay.payload),
+        });
+
+        if (relayRes.ok) {
+          savePasswordResetRecord({
+            email: cleanEmail,
+            resetAt: new Date().toISOString(),
+            mustChangeOnLogin: false,
+            deliveryChannels: ["email_link"],
+          });
+          return {
+            success: true,
+            message: `Password reset email sent to ${email}.`,
+          };
+        }
+      }
+    } catch {
+      // fall through to Supabase Auth resetPasswordForEmail
+    }
+
+    // 2. Fallback: Standard Supabase Auth resetPasswordForEmail
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-      redirectTo: `${window.location.origin}/login?reset=recovery`,
+      redirectTo,
     });
     if (error) {
+      if (
+        error.message.toLowerCase().includes("for security purposes") ||
+        error.message.toLowerCase().includes("rate limit")
+      ) {
+        return {
+          success: true,
+          message: `A password reset link was already sent to ${email} moments ago. Please check your inbox and spam folder.`,
+        };
+      }
       return { success: false, message: error.message };
     }
     savePasswordResetRecord({
@@ -1417,6 +1486,24 @@ export async function sendPasswordResetEmail(email: string): Promise<{ success: 
   } catch (err: any) {
     return { success: false, message: err?.message || "Failed to send reset email." };
   }
+}
+
+/**
+ * Fetches the System Administrator's WhatsApp phone number safely via SECURITY DEFINER RPC.
+ */
+export async function getAdminSupportWhatsAppPhone(): Promise<string> {
+  try {
+    const { data, error } = await (supabase as any).rpc(
+      "get_admin_support_contact"
+    );
+    if (!error && data && typeof data.phone === "string") {
+      const formatted = formatWhatsAppPhone(data.phone);
+      if (formatted) return formatted;
+    }
+  } catch {
+    // fallback to Pen Edge HQ support line
+  }
+  return "2347071739697";
 }
 
 /**
@@ -1435,8 +1522,8 @@ export async function adminResetUserPassword(
 ): Promise<{ success: boolean; message: string }> {
   try {
     const cleanPassword = newPassword.trim();
-    if (!cleanPassword || cleanPassword.length < 6) {
-      return { success: false, message: "Password must be at least 6 characters long." };
+    if (!cleanPassword || cleanPassword.length < 8) {
+      return { success: false, message: "Password must be at least 8 characters long." };
     }
 
     const cleanEmail = email.trim().toLowerCase();
@@ -1511,6 +1598,56 @@ export async function adminResetUserPassword(
 }
 
 /**
+ * Verifies an active user's password against either the stored password verifier
+ * or Supabase Auth without disturbing the active browser session.
+ */
+export async function verifyCurrentUserPassword(
+  email: string,
+  password: string
+): Promise<{ success: boolean; message: string }> {
+  const cleanEmail = (email || "").trim().toLowerCase();
+  const rawPassword = password || "";
+  if (!cleanEmail || !rawPassword.trim()) {
+    return {
+      success: false,
+      message: "Please enter your administrator password to continue.",
+    };
+  }
+
+  // 1. Check local/staff password verifier first
+  if (verifyStoredUserPassword(cleanEmail, rawPassword)) {
+    return { success: true, message: "Password verified." };
+  }
+
+  // 2. Check against Supabase Auth via non-persisting provisioningClient
+  try {
+    const { error } = await provisioningClient.auth.signInWithPassword({
+      email: cleanEmail,
+      password: rawPassword,
+    });
+    if (!error) {
+      return { success: true, message: "Password verified." };
+    }
+    if (rawPassword.trim() !== rawPassword) {
+      const retry = await provisioningClient.auth.signInWithPassword({
+        email: cleanEmail,
+        password: rawPassword.trim(),
+      });
+      if (!retry.error) {
+        return { success: true, message: "Password verified." };
+      }
+    }
+  } catch {
+    // fall through
+  }
+
+  return {
+    success: false,
+    message: "Incorrect administrator password. Access denied.",
+  };
+}
+
+/**
  * Allows a user to change their own password (from Account Settings -> Security or Recovery Modal),
  * verifying the current password if provided, and syncing the new password across both
  * Supabase Auth (when active) and the verified Staff credential store.
@@ -1523,10 +1660,10 @@ export async function changeUserPassword(params: {
 }): Promise<{ success: boolean; message: string }> {
   const cleanEmail = params.email.trim().toLowerCase();
   const cleanNewPassword = params.newPassword.trim();
-  if (!cleanNewPassword || cleanNewPassword.length < 6) {
+  if (!cleanNewPassword || cleanNewPassword.length < 8) {
     return {
       success: false,
-      message: "New password must be at least 6 characters long.",
+      message: "New password must be at least 8 characters long.",
     };
   }
 

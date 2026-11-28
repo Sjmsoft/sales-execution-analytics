@@ -14,6 +14,11 @@ export const toIsoDate = (value: Date) => {
 
 export const todayIsoDate = () => toIsoDate(new Date());
 
+export const startOfCurrentMonthIsoDate = () => {
+  const now = new Date();
+  return toIsoDate(new Date(now.getFullYear(), now.getMonth(), 1));
+};
+
 export const formatCheckIn = (checkInAt: string) => ({
   date: new Date(checkInAt).toLocaleDateString("en-NG", { month: "short", day: "numeric" }),
   time: new Date(checkInAt).toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" }),

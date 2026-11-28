@@ -65,6 +65,7 @@ export interface Conversation {
   type: "direct" | "channel" | "announcement";
   title: string;
   description?: string;
+  avatar?: string | null;
   participantIds: string[];
   unreadCount: number;
   lastMessage?: ChatMessage;
@@ -514,7 +515,49 @@ export function saveMessagingSettings(updates: Partial<MessagingModuleSettings>)
   }
   messagingEvents.emit("settings_updated", merged);
   broadcastRealtimeEvent("settings_updated", { settings: merged });
+
+  // Persist to Supabase DB so all staff devices and roles receive the updated Admin policy
+  void (async () => {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      await supabase.from("messaging_module_settings").upsert(
+        {
+          id: 1,
+          settings: merged,
+          updated_by: authData?.user?.id || null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" },
+      );
+    } catch (err) {
+      console.warn("Could not persist messaging settings to database:", err);
+    }
+  })();
+
   return merged;
+}
+
+export async function syncMessagingSettingsFromDb(): Promise<MessagingModuleSettings> {
+  try {
+    const { data, error } = await supabase
+      .from("messaging_module_settings")
+      .select("settings, updated_at")
+      .eq("id", 1)
+      .maybeSingle();
+
+    if (!error && data && data.settings && typeof data.settings === "object") {
+      const remoteSettings = data.settings as Partial<MessagingModuleSettings>;
+      if (Object.keys(remoteSettings).length > 0) {
+        localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(remoteSettings));
+        const hydrated = getMessagingSettings();
+        messagingEvents.emit("settings_updated", hydrated);
+        return hydrated;
+      }
+    }
+  } catch {
+    // Fallback to local settings if table not migrated yet or offline
+  }
+  return getMessagingSettings();
 }
 
 export function resetMessagingSettingsToDefault(): MessagingModuleSettings {
@@ -524,6 +567,22 @@ export function resetMessagingSettingsToDefault(): MessagingModuleSettings {
   const fresh = getMessagingSettings();
   messagingEvents.emit("settings_updated", fresh);
   broadcastRealtimeEvent("settings_updated", { settings: fresh });
+
+  void (async () => {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      await supabase.from("messaging_module_settings").upsert(
+        {
+          id: 1,
+          settings: fresh,
+          updated_by: authData?.user?.id || null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" },
+      );
+    } catch {}
+  })();
+
   return fresh;
 }
 
@@ -1077,9 +1136,52 @@ class MessagingEventEmitter {
 
 export const messagingEvents = new MessagingEventEmitter();
 
-// ── Real-Time Cross-Tab & Supabase Broadcast Synchronization ─────────────────
+// ── Real-Time Cross-Tab, Presence, WebRTC Signaling & Supabase Sync ──────────
 let realtimeChannel: ReturnType<typeof supabase.channel> | null = null;
 const CLIENT_INSTANCE_ID = `client-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+let activePresenceUserId: string | null = null;
+const onlinePresenceUserIds = new Set<string>();
+
+export interface WebRTCSignalPayload {
+  callId: string;
+  senderId: string;
+  targetId: string;
+  type: "offer" | "answer" | "ice-candidate" | "ready";
+  sdp?: RTCSessionDescriptionInit;
+  candidate?: RTCIceCandidateInit;
+}
+
+export function sendWebRTCSignal(signal: WebRTCSignalPayload): void {
+  broadcastRealtimeEvent("webrtc_signal", { signal });
+}
+
+export function getOnlineUserIds(): Set<string> {
+  return new Set(onlinePresenceUserIds);
+}
+
+export function trackUserPresence(userId: string, userName?: string, roleKey?: string): void {
+  if (!userId || userId === "current-user") return;
+  activePresenceUserId = userId;
+  onlinePresenceUserIds.add(userId);
+  ensureRealtimeSync();
+  if (realtimeChannel) {
+    try {
+      void realtimeChannel.track({
+        userId,
+        userName: userName || "Staff",
+        roleKey: roleKey || "staff",
+        onlineAt: new Date().toISOString(),
+      });
+    } catch { }
+  }
+}
+
+function isCallParticipant(call: CallSession | null, userId?: string | null): boolean {
+  if (!call) return true;
+  const uid = userId || activePresenceUserId;
+  if (!uid || uid === "current-user") return true;
+  return call.callerId === uid || call.receiverId === uid;
+}
 
 function ensureRealtimeSync() {
   if (typeof window === "undefined") return;
@@ -1087,23 +1189,66 @@ function ensureRealtimeSync() {
 
   try {
     realtimeChannel = supabase.channel("penedge-communications-hub", {
-      config: { broadcast: { self: false } },
+      config: {
+        broadcast: { self: false },
+        presence: { key: CLIENT_INSTANCE_ID },
+      },
     });
 
     realtimeChannel
+      .on("presence", { event: "sync" }, () => {
+        if (!realtimeChannel) return;
+        const state = realtimeChannel.presenceState();
+        onlinePresenceUserIds.clear();
+        if (activePresenceUserId) {
+          onlinePresenceUserIds.add(activePresenceUserId);
+        }
+        Object.values(state).forEach((presences: any[]) => {
+          presences.forEach((p) => {
+            if (p && typeof p.userId === "string") {
+              onlinePresenceUserIds.add(p.userId);
+            }
+          });
+        });
+        messagingEvents.emit("presence_updated", Array.from(onlinePresenceUserIds));
+      })
       .on("broadcast", { event: "new_message" }, ({ payload }) => {
         if (!payload || payload._origin === CLIENT_INSTANCE_ID) return;
         const msg = payload.message as ChatMessage;
         if (!msg || !msg.id) return;
 
+        // Check if current user is a participant of this conversation (or if it is a channel/announcement)
+        const convs = getStoredConversations();
+        const conv = convs.find((c) => c.id === msg.conversationId);
+        const uid = activePresenceUserId;
+        const isAllowedForUser =
+          !uid ||
+          uid === "current-user" ||
+          msg.conversationId.startsWith("conv-announcements") ||
+          msg.conversationId.startsWith("conv-hub-") ||
+          msg.conversationId.startsWith("conv-group-") ||
+          msg.conversationId.includes(uid) ||
+          (conv && (conv.type !== "direct" || conv.participantIds.includes(uid)));
+
+        if (!isAllowedForUser) return;
+
         const existingMsgs = getStoredMessages();
         if (!existingMsgs.some((m) => m.id === msg.id)) {
-          const nextMsgs = [...existingMsgs, msg];
+          const nextMsgs = [...existingMsgs, { ...msg, status: "delivered" as const }];
           localStorage.setItem(STORAGE_KEY_MESSAGES, JSON.stringify(nextMsgs));
           messagingEvents.emit("messages_updated", nextMsgs);
         }
 
-        const convs = getStoredConversations();
+        // Acknowledge delivery back to sender
+        if (uid && msg.senderId !== uid) {
+          broadcastRealtimeEvent("message_status_ack", {
+            messageId: msg.id,
+            conversationId: msg.conversationId,
+            status: "delivered",
+            userId: uid,
+          });
+        }
+
         const idx = convs.findIndex((c) => c.id === msg.conversationId);
         if (idx !== -1) {
           const updated = { ...convs[idx] };
@@ -1122,9 +1267,77 @@ function ensureRealtimeSync() {
           messagingEvents.emit("push_notification", msg);
         }
       })
+      .on("broadcast", { event: "message_status_ack" }, ({ payload }) => {
+        if (!payload || payload._origin === CLIENT_INSTANCE_ID) return;
+        const { messageId, conversationId, status } = payload as {
+          messageId?: string;
+          conversationId?: string;
+          status: "delivered" | "read";
+        };
+        const list = getStoredMessages();
+        let changed = false;
+        list.forEach((m) => {
+          if (messageId && m.id === messageId) {
+            if (status === "read" || m.status === "sent") {
+              m.status = status;
+              changed = true;
+            }
+          } else if (!messageId && conversationId && m.conversationId === conversationId) {
+            if (status === "read" && m.status !== "read") {
+              m.status = "read";
+              changed = true;
+            }
+          }
+        });
+        if (changed) {
+          saveStoredMessages(list);
+        }
+      })
+      .on("broadcast", { event: "message_deleted" }, ({ payload }) => {
+        if (!payload || payload._origin === CLIENT_INSTANCE_ID) return;
+        const { messageId } = payload as { messageId: string };
+        if (!messageId) return;
+        const allMessages = getStoredMessages();
+        const targetMsg = allMessages.find((m) => m.id === messageId);
+        if (!targetMsg) return;
+        const remaining = allMessages.filter((m) => m.id !== messageId);
+        saveStoredMessages(remaining);
+        const allConvs = getStoredConversations();
+        const convIdx = allConvs.findIndex((c) => c.id === targetMsg.conversationId);
+        if (convIdx !== -1) {
+          const convRemaining = remaining.filter((m) => m.conversationId === targetMsg.conversationId);
+          const latest = convRemaining.length > 0 ? convRemaining[convRemaining.length - 1] : undefined;
+          allConvs[convIdx] = {
+            ...allConvs[convIdx],
+            lastMessage: latest,
+            updatedAt: latest?.timestamp || allConvs[convIdx].createdAt,
+          };
+          saveStoredConversations(allConvs);
+        }
+      })
       .on("broadcast", { event: "call_state_changed" }, ({ payload }) => {
         if (!payload || payload._origin === CLIENT_INSTANCE_ID) return;
         const call = (payload.call ?? null) as CallSession | null;
+        const targetCallerId = payload.callerId as string | undefined;
+        const targetReceiverId = payload.receiverId as string | undefined;
+        const uid = activePresenceUserId;
+
+        // Ignore calls meant for other users so third parties never see or hear unrelated calls
+        if (call && uid && uid !== "current-user") {
+          if (call.callerId !== uid && call.receiverId !== uid) {
+            return;
+          }
+        } else if (!call && uid && uid !== "current-user") {
+          const existing = getActiveCall();
+          const matchesExisting =
+            existing && (existing.callerId === uid || existing.receiverId === uid);
+          const matchesPayload =
+            !targetCallerId || targetCallerId === uid || targetReceiverId === uid;
+          if (!matchesExisting && !matchesPayload) {
+            return;
+          }
+        }
+
         if (!call) {
           localStorage.removeItem(STORAGE_KEY_ACTIVE_CALL);
           stopRingingSound();
@@ -1139,16 +1352,13 @@ function ensureRealtimeSync() {
         }
         messagingEvents.emit("call_state_changed", call);
       })
-      .on("broadcast", { event: "messages_synced" }, ({ payload }) => {
+      .on("broadcast", { event: "webrtc_signal" }, ({ payload }) => {
         if (!payload || payload._origin === CLIENT_INSTANCE_ID) return;
-        if (Array.isArray(payload.messages)) {
-          localStorage.setItem(STORAGE_KEY_MESSAGES, JSON.stringify(payload.messages));
-          messagingEvents.emit("messages_updated", payload.messages);
-        }
-        if (Array.isArray(payload.conversations)) {
-          localStorage.setItem(STORAGE_KEY_CONVERSATIONS, JSON.stringify(payload.conversations));
-          messagingEvents.emit("conversations_updated", payload.conversations);
-        }
+        const signal = payload.signal as WebRTCSignalPayload | undefined;
+        if (!signal) return;
+        const uid = activePresenceUserId;
+        if (uid && uid !== "current-user" && signal.targetId !== uid) return;
+        messagingEvents.emit("webrtc_signal", signal);
       })
       .on("broadcast", { event: "settings_updated" }, ({ payload }) => {
         if (!payload || payload._origin === CLIENT_INSTANCE_ID) return;
@@ -1157,7 +1367,16 @@ function ensureRealtimeSync() {
           messagingEvents.emit("settings_updated", getMessagingSettings());
         }
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED" && activePresenceUserId && realtimeChannel) {
+          try {
+            void realtimeChannel.track({
+              userId: activePresenceUserId,
+              onlineAt: new Date().toISOString(),
+            });
+          } catch { }
+        }
+      });
   } catch (err) {
     console.warn("Realtime channel setup notice:", err);
   }
@@ -1174,10 +1393,12 @@ function ensureRealtimeSync() {
       messagingEvents.emit("conversations_updated", getStoredConversations());
     } else if (e.key === STORAGE_KEY_ACTIVE_CALL) {
       const call = getActiveCall();
-      if (!call || call.status !== "ringing") {
+      if (!call || call.status !== "ringing" || !isCallParticipant(call)) {
         stopRingingSound();
       }
-      messagingEvents.emit("call_state_changed", call);
+      if (isCallParticipant(call)) {
+        messagingEvents.emit("call_state_changed", call);
+      }
     } else if (e.key === STORAGE_KEY_SETTINGS) {
       messagingEvents.emit("settings_updated", getMessagingSettings());
     }
@@ -1305,25 +1526,30 @@ function generateInitials(name: string): string {
     : name.slice(0, 2).toUpperCase();
 }
 
-export async function getDirectoryUsers(_currentUserId?: string): Promise<ChatUser[]> {
+export async function getDirectoryUsers(currentUserId?: string): Promise<ChatUser[]> {
   try {
     const accounts = await loadUserAccounts();
-    return accounts.map((u, idx) => ({
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      phone: u.phone,
-      roleKey: u.role_key,
-      roleName: formatRoleName(u.role_key),
-      region: u.region || "National",
-      assignedRegions: Array.isArray(u.assigned_regions) ? u.assigned_regions : u.region ? [u.region] : [],
-      reportsToId: u.reports_to_id || null,
-      reportsToName: u.reports_to_name || null,
-      avatar: u.avatar_url || null,
-      initials: generateInitials(u.name),
-      status: idx % 3 === 0 ? "online" : idx % 3 === 1 ? "away" : "offline",
-      lastSeen: new Date(Date.now() - (idx * 14 + 5) * 60000).toISOString(),
-    }));
+    const onlineSet = getOnlineUserIds();
+    return accounts.map((u, idx) => {
+      const isOnline =
+        onlineSet.has(u.id) || (Boolean(currentUserId) && u.id === currentUserId);
+      return {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        phone: u.phone,
+        roleKey: u.role_key,
+        roleName: formatRoleName(u.role_key),
+        region: u.region || "National",
+        assignedRegions: Array.isArray(u.assigned_regions) ? u.assigned_regions : u.region ? [u.region] : [],
+        reportsToId: u.reports_to_id || null,
+        reportsToName: u.reports_to_name || null,
+        avatar: u.avatar_url || null,
+        initials: generateInitials(u.name),
+        status: isOnline ? "online" : "offline",
+        lastSeen: isOnline ? new Date().toISOString() : new Date(Date.now() - (idx * 14 + 5) * 60000).toISOString(),
+      };
+    });
   } catch (err) {
     console.warn("Failed to load accounts for directory:", err);
     return getFallbackDirectoryUsers();
@@ -1457,9 +1683,109 @@ export async function initializeMessaging(currentUserId: string): Promise<{
   conversations: Conversation[];
 }> {
   ensureRealtimeSync();
+  if (currentUserId && currentUserId !== "current-user") {
+    trackUserPresence(currentUserId);
+  }
+
+  // Pull latest Admin communication policy & persisted messages/conversations from Supabase DB
+  void syncMessagingSettingsFromDb();
+
+  let dbMessages: ChatMessage[] = [];
+  let dbConvs: Conversation[] = [];
+  try {
+    const [convRes, msgRes] = await Promise.all([
+      supabase
+        .from("chat_conversations")
+        .select("*")
+        .order("updated_at", { ascending: false })
+        .limit(300),
+      supabase
+        .from("chat_messages")
+        .select("*")
+        .order("created_at", { ascending: true })
+        .limit(1000),
+    ]);
+
+    if (!msgRes.error && Array.isArray(msgRes.data) && msgRes.data.length > 0) {
+      dbMessages = msgRes.data.map((row: any) => ({
+        id: row.id,
+        conversationId: row.conversation_id,
+        senderId: row.sender_id,
+        senderName: row.sender_name,
+        senderRole: row.sender_role,
+        senderAvatar: row.sender_avatar || null,
+        content: row.content || "",
+        type: row.type || "text",
+        priority: row.priority || "normal",
+        status: row.status || "delivered",
+        timestamp: row.created_at || new Date().toISOString(),
+        reactions: row.reactions || {},
+        replyTo: row.reply_to || undefined,
+        attachments: row.attachments || undefined,
+        isPushNotification: Boolean(row.is_push_notification),
+        targetScope: row.target_scope || undefined,
+      }));
+    }
+
+    if (!convRes.error && Array.isArray(convRes.data) && convRes.data.length > 0) {
+      dbConvs = convRes.data.map((row: any) => ({
+        id: row.id,
+        type: row.type || "direct",
+        title: row.title,
+        description: row.description || undefined,
+        avatar: row.avatar || null,
+        participantIds: Array.isArray(row.participant_ids) ? row.participant_ids : [],
+        unreadCount: 0,
+        isPinned: Boolean(row.is_pinned),
+        isBroadcast: Boolean(row.is_broadcast),
+        channelCategory: row.channel_category || undefined,
+        createdAt: row.created_at || new Date().toISOString(),
+        updatedAt: row.updated_at || new Date().toISOString(),
+      }));
+    }
+  } catch {
+    // Graceful fallback if offline
+  }
+
   const users = await getDirectoryUsers(currentUserId);
   let convs = getStoredConversations();
-  const msgs = getStoredMessages();
+  let msgs = getStoredMessages();
+
+  // Merge DB messages with local messages without duplicates
+  if (dbMessages.length > 0) {
+    const byId = new Map<string, ChatMessage>();
+    for (const m of msgs) byId.set(m.id, m);
+    for (const m of dbMessages) byId.set(m.id, m);
+    msgs = Array.from(byId.values()).sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
+    );
+    saveStoredMessages(msgs);
+  }
+
+  // Scope local conversations so a newly logged-in user on a shared browser never sees another user's private DMs
+  const effectiveSelfId = currentUserId || "current-user";
+  if (dbConvs.length > 0) {
+    const convMap = new Map<string, Conversation>();
+    for (const c of convs) convMap.set(c.id, c);
+    for (const c of dbConvs) {
+      const existing = convMap.get(c.id);
+      convMap.set(c.id, {
+        ...c,
+        unreadCount: existing?.unreadCount || 0,
+        lastMessage: existing?.lastMessage,
+      });
+    }
+    convs = Array.from(convMap.values());
+  }
+
+  if (effectiveSelfId !== "current-user") {
+    convs = convs.filter(
+      (c) =>
+        c.type !== "direct" ||
+        c.participantIds.includes(effectiveSelfId) ||
+        c.id.includes(effectiveSelfId),
+    );
+  }
 
   if (convs.length === 0) {
     const seeded = seedDefaultConversations(currentUserId, users);
@@ -1472,6 +1798,7 @@ export async function initializeMessaging(currentUserId: string): Promise<{
   // 1. Ensure All-Hands Bulletin exists and has all participants
   const annIndex = convs.findIndex((c) => c.id === "conv-announcements-all-hands" || c.type === "announcement");
   if (annIndex === -1) {
+    const latestAnnMsg = [...msgs].reverse().find((m) => m.conversationId === "conv-announcements-all-hands");
     convs.unshift({
       id: "conv-announcements-all-hands",
       type: "announcement",
@@ -1479,18 +1806,25 @@ export async function initializeMessaging(currentUserId: string): Promise<{
       description: "Official executive announcements, target directives & policy alerts.",
       participantIds: users.map((u) => u.id),
       unreadCount: 0,
+      lastMessage: latestAnnMsg,
       isPinned: true,
       isBroadcast: true,
       channelCategory: "announcements",
       createdAt: nowIso,
-      updatedAt: nowIso,
+      updatedAt: latestAnnMsg?.timestamp || nowIso,
     });
     modified = true;
   } else {
     const ann = convs[annIndex];
     const allIds = users.map((u) => u.id);
-    if (ann.participantIds.length !== allIds.length) {
-      convs[annIndex] = { ...ann, participantIds: allIds };
+    const latestAnnMsg = [...msgs].reverse().find((m) => m.conversationId === ann.id);
+    if (ann.participantIds.length !== allIds.length || (latestAnnMsg && ann.lastMessage?.id !== latestAnnMsg.id)) {
+      convs[annIndex] = {
+        ...ann,
+        participantIds: allIds,
+        lastMessage: latestAnnMsg || ann.lastMessage,
+        updatedAt: latestAnnMsg?.timestamp || ann.updatedAt,
+      };
       modified = true;
     }
   }
@@ -1516,6 +1850,7 @@ export async function initializeMessaging(currentUserId: string): Promise<{
         regionMembers.push(currentUserId);
       }
 
+      const latestHubMsg = [...msgs].reverse().find((m) => m.conversationId === channelId);
       const existingIdx = convs.findIndex((c) => c.id === channelId);
       if (existingIdx === -1) {
         convs.push({
@@ -1525,10 +1860,18 @@ export async function initializeMessaging(currentUserId: string): Promise<{
           description: reg.description || `Field coordination, visits & sales execution for ${reg.name}.`,
           participantIds: regionMembers,
           unreadCount: 0,
+          lastMessage: latestHubMsg,
           channelCategory: "regions",
           createdAt: nowIso,
-          updatedAt: nowIso,
+          updatedAt: latestHubMsg?.timestamp || nowIso,
         });
+        modified = true;
+      } else if (latestHubMsg && convs[existingIdx].lastMessage?.id !== latestHubMsg.id) {
+        convs[existingIdx] = {
+          ...convs[existingIdx],
+          lastMessage: latestHubMsg,
+          updatedAt: latestHubMsg.timestamp,
+        };
         modified = true;
       }
     }
@@ -1537,7 +1880,6 @@ export async function initializeMessaging(currentUserId: string): Promise<{
   }
 
   // 3. Sync Direct 1-on-1 conversations for every active staff member in directory
-  const effectiveSelfId = currentUserId || "current-user";
   for (const target of users) {
     if (target.id === effectiveSelfId) continue;
 
@@ -1570,8 +1912,8 @@ export async function initializeMessaging(currentUserId: string): Promise<{
           c.participantIds.includes(target.id))
     );
 
+    const lastMsg = [...msgs].reverse().find((m) => m.conversationId === dmId);
     if (existingDmIdx === -1) {
-      const lastMsg = [...msgs].reverse().find((m) => m.conversationId === dmId);
       convs.push({
         id: dmId,
         type: "direct",
@@ -1588,11 +1930,17 @@ export async function initializeMessaging(currentUserId: string): Promise<{
     } else {
       const existingDm = convs[existingDmIdx];
       const expectedDesc = `${target.roleName} · ${target.region}`;
-      if (existingDm.title !== target.name || existingDm.description !== expectedDesc) {
+      if (
+        existingDm.title !== target.name ||
+        existingDm.description !== expectedDesc ||
+        (lastMsg && existingDm.lastMessage?.id !== lastMsg.id)
+      ) {
         convs[existingDmIdx] = {
           ...existingDm,
           title: target.name,
           description: expectedDesc,
+          lastMessage: lastMsg || existingDm.lastMessage,
+          updatedAt: lastMsg?.timestamp || existingDm.updatedAt,
         };
         modified = true;
       }
@@ -1613,7 +1961,7 @@ export async function initializeMessaging(currentUserId: string): Promise<{
     return a.title.localeCompare(b.title);
   });
 
-  if (modified) {
+  if (modified || dbConvs.length > 0) {
     saveStoredConversations(convs);
   }
 
@@ -1699,24 +2047,57 @@ export async function sendMessage(payload: SendMessagePayload): Promise<ChatMess
     messagingEvents.emit("push_notification", newMsg);
   }
 
-  // Update delivery & read status ticks
-  setTimeout(() => {
-    const list = getStoredMessages();
-    const idx = list.findIndex((m) => m.id === newMsg.id);
-    if (idx !== -1 && list[idx].status === "sent") {
-      list[idx].status = "delivered";
-      saveStoredMessages(list);
-    }
-  }, 350);
+  // Persist conversation and message to Supabase DB asynchronously
+  const activeConvObj = allConvs.find((c) => c.id === payload.conversationId);
+  void (async () => {
+    try {
+      if (activeConvObj) {
+        await supabase.from("chat_conversations").upsert(
+          {
+            id: activeConvObj.id,
+            type: activeConvObj.type,
+            title: activeConvObj.title,
+            description: activeConvObj.description || null,
+            avatar: activeConvObj.avatar || null,
+            participant_ids: activeConvObj.participantIds,
+            is_pinned: Boolean(activeConvObj.isPinned),
+            is_broadcast: Boolean(activeConvObj.isBroadcast),
+            channel_category: activeConvObj.channelCategory || null,
+            updated_at: newMsg.timestamp,
+          },
+          { onConflict: "id" },
+        );
+      }
 
-  setTimeout(() => {
-    const list = getStoredMessages();
-    const idx = list.findIndex((m) => m.id === newMsg.id);
-    if (idx !== -1) {
-      list[idx].status = "read";
-      saveStoredMessages(list);
-    }
-  }, 1200);
+      const { error } = await supabase.from("chat_messages").insert({
+        id: newMsg.id,
+        conversation_id: newMsg.conversationId,
+        sender_id: newMsg.senderId,
+        sender_name: newMsg.senderName,
+        sender_role: newMsg.senderRole,
+        sender_avatar: newMsg.senderAvatar || null,
+        content: newMsg.content,
+        type: newMsg.type,
+        priority: newMsg.priority,
+        status: "delivered",
+        reactions: newMsg.reactions || {},
+        reply_to: newMsg.replyTo || null,
+        attachments: newMsg.attachments || null,
+        is_push_notification: Boolean(newMsg.isPushNotification),
+        target_scope: newMsg.targetScope || null,
+        created_at: newMsg.timestamp,
+      });
+
+      if (!error) {
+        const list = getStoredMessages();
+        const idx = list.findIndex((m) => m.id === newMsg.id);
+        if (idx !== -1 && list[idx].status === "sent") {
+          list[idx].status = "delivered";
+          saveStoredMessages(list);
+        }
+      }
+    } catch { }
+  })();
 
   return newMsg;
 }
@@ -1731,14 +2112,26 @@ export function markConversationAsRead(conversationId: string): void {
 
   const msgs = getStoredMessages();
   let modified = false;
+  const uid = activePresenceUserId;
   msgs.forEach((m) => {
-    if (m.conversationId === conversationId && m.status !== "read") {
+    if (m.conversationId === conversationId && m.status !== "read" && (!uid || m.senderId !== uid)) {
       m.status = "read";
       modified = true;
     }
   });
   if (modified) {
     saveStoredMessages(msgs);
+    broadcastRealtimeEvent("message_status_ack", {
+      conversationId,
+      status: "read",
+      userId: uid,
+    });
+    void supabase
+      .from("chat_messages")
+      .update({ status: "read" })
+      .eq("conversation_id", conversationId)
+      .neq("sender_id", uid || "")
+      .neq("status", "read");
   }
 }
 
@@ -1760,6 +2153,10 @@ export function toggleMessageReaction(messageId: string, emoji: string, userId: 
   }
 
   saveStoredMessages(msgs);
+  void supabase
+    .from("chat_messages")
+    .update({ reactions: target.reactions })
+    .eq("id", messageId);
 }
 
 export function deleteMessage(messageId: string): void {
@@ -1783,10 +2180,8 @@ export function deleteMessage(messageId: string): void {
     saveStoredConversations(allConvs);
   }
 
-  broadcastRealtimeEvent("messages_synced", {
-    messages: remaining,
-    conversations: allConvs,
-  });
+  broadcastRealtimeEvent("message_deleted", { messageId });
+  void supabase.from("chat_messages").delete().eq("id", messageId);
 }
 
 export function clearConversationMessages(conversationId: string): void {
@@ -1805,10 +2200,7 @@ export function clearConversationMessages(conversationId: string): void {
     saveStoredConversations(allConvs);
   }
 
-  broadcastRealtimeEvent("messages_synced", {
-    messages: remaining,
-    conversations: allConvs,
-  });
+  void supabase.from("chat_messages").delete().eq("conversation_id", conversationId);
 }
 
 export function clearConversationCallLogs(conversationId: string): void {
@@ -1831,10 +2223,11 @@ export function clearConversationCallLogs(conversationId: string): void {
     saveStoredConversations(allConvs);
   }
 
-  broadcastRealtimeEvent("messages_synced", {
-    messages: remaining,
-    conversations: allConvs,
-  });
+  void supabase
+    .from("chat_messages")
+    .delete()
+    .eq("conversation_id", conversationId)
+    .eq("type", "call_log");
 }
 
 export function clearAllCallLogs(): void {
@@ -1853,11 +2246,6 @@ export function clearAllCallLogs(): void {
   });
   saveStoredConversations(allConvs);
   saveActiveCall(null);
-
-  broadcastRealtimeEvent("messages_synced", {
-    messages: remaining,
-    conversations: allConvs,
-  });
 }
 
 export function clearAllMessagesAndCalls(): void {
@@ -1870,11 +2258,6 @@ export function clearAllMessagesAndCalls(): void {
   }));
   saveStoredConversations(allConvs);
   saveActiveCall(null);
-
-  broadcastRealtimeEvent("messages_synced", {
-    messages: [],
-    conversations: allConvs,
-  });
 }
 
 export async function createDirectConversation(
@@ -1893,6 +2276,7 @@ export async function createDirectConversation(
     return existing;
   }
 
+  const nowIso = new Date().toISOString();
   const newConv: Conversation = {
     id: `conv-dm-${[currentUserId, targetUser.id].sort().join("-")}`,
     type: "direct",
@@ -1901,12 +2285,29 @@ export async function createDirectConversation(
     participantIds: [currentUserId, targetUser.id],
     unreadCount: 0,
     channelCategory: "direct",
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
   allConvs.unshift(newConv);
   saveStoredConversations(allConvs);
+
+  void supabase.from("chat_conversations").upsert(
+    {
+      id: newConv.id,
+      type: newConv.type,
+      title: newConv.title,
+      description: newConv.description || null,
+      participant_ids: newConv.participantIds,
+      is_pinned: false,
+      is_broadcast: false,
+      channel_category: "direct",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    { onConflict: "id" },
+  );
+
   return newConv;
 }
 
@@ -1917,6 +2318,7 @@ export async function createGroupChannel(
   category: "announcements" | "regions" | "field_operations" = "field_operations",
 ): Promise<Conversation> {
   const allConvs = getStoredConversations();
+  const nowIso = new Date().toISOString();
   const newConv: Conversation = {
     id: `conv-group-${Date.now()}`,
     type: category === "announcements" ? "announcement" : "channel",
@@ -1925,12 +2327,29 @@ export async function createGroupChannel(
     participantIds,
     unreadCount: 0,
     channelCategory: category,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
   allConvs.unshift(newConv);
   saveStoredConversations(allConvs);
+
+  void supabase.from("chat_conversations").upsert(
+    {
+      id: newConv.id,
+      type: newConv.type,
+      title: newConv.title,
+      description: newConv.description || null,
+      participant_ids: newConv.participantIds,
+      is_pinned: false,
+      is_broadcast: category === "announcements",
+      channel_category: category,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    { onConflict: "id" },
+  );
+
   return newConv;
 }
 
@@ -1944,8 +2363,9 @@ export function getActiveCall(): CallSession | null {
   return null;
 }
 
-export function saveActiveCall(call: CallSession | null): void {
+export function saveActiveCall(call: CallSession | null, previousCall?: CallSession | null): void {
   try {
+    const prev = previousCall ?? getActiveCall();
     if (!call) {
       localStorage.removeItem(STORAGE_KEY_ACTIVE_CALL);
       stopRingingSound();
@@ -1953,7 +2373,11 @@ export function saveActiveCall(call: CallSession | null): void {
       localStorage.setItem(STORAGE_KEY_ACTIVE_CALL, JSON.stringify(call));
     }
     messagingEvents.emit("call_state_changed", call);
-    broadcastRealtimeEvent("call_state_changed", { call });
+    broadcastRealtimeEvent("call_state_changed", {
+      call,
+      callerId: call?.callerId || prev?.callerId,
+      receiverId: call?.receiverId || prev?.receiverId,
+    });
   } catch { }
 }
 

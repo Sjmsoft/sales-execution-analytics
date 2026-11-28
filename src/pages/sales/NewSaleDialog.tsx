@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { createMultipleSales } from "../../services/salesService";
+import { addNotification } from "../../services/notificationService";
 import { getOutlets, getDrinkTypes, createOutlet } from "../../services/referenceService";
 import { getActiveVisit, createVisit, type ActiveVisit } from "../../services/visitsService";
 import { getUserScope, filterOutletsByScope } from "../../services/dataScopeService";
@@ -91,7 +92,13 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
 
   // Transaction header state
   const [outletId, setOutletId] = useState("");
-  const [saleDate, setSaleDate] = useState(new Date().toISOString().split("T")[0]);
+  const [saleDate, setSaleDate] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+      2,
+      "0"
+    )}-${String(now.getDate()).padStart(2, "0")}`;
+  });
   const [paymentMethod, setPaymentMethod] = useState<number | string>(PAYMENT_METHOD_VALUES.cash);
   const [amountPaid, setAmountPaid] = useState("");
   const [isManualPaidEntry, setIsManualPaidEntry] = useState(false);
@@ -555,6 +562,20 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
           : Number(paymentMethod) || 1,
         amountPaid: effectivePaid,
         items: saleItemsPayload,
+      });
+
+      const selectedOutletObj = outlets.find((o) => o.id === outletId);
+      addNotification({
+        title: `💰 Sale Recorded: ${formatCurrency(aggregateTotal)}`,
+        message: `${items.length} item(s) recorded for ${selectedOutletObj?.name || "Outlet"} by ${staff.name}.`,
+        type: "sale",
+        priority: "normal",
+        sender: staff.name,
+        senderId: staff.id,
+        recipientId: staff.id,
+        link: "/sales",
+        actionLabel: "View Sales Ledger",
+        category: "SALES",
       });
 
       onSaved(

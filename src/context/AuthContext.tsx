@@ -31,6 +31,7 @@ type Staff = {
   is_active: boolean;
   assigned_role: string;
   auth_user_id: string;
+  must_change_password?: boolean | null;
   user_roles: StaffRole | null;
 };
 
@@ -39,6 +40,9 @@ type AuthContextType = {
   staff: Staff | null;
   role: StaffRole | null;
   loading: boolean;
+  isPasswordRecovery: boolean;
+  mustChangePassword: boolean;
+  clearPasswordRecovery: () => void;
   signOut: () => Promise<void>;
   refreshStaff: () => Promise<void>;
 };
@@ -105,6 +109,18 @@ export function AuthProvider({
   const [user, setUser] = useState<User | null>(() => getCachedUser());
   const [staff, setStaff] = useState<Staff | null>(() => getCachedStaff());
   const [loading, setLoading] = useState(true);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    const params = new URLSearchParams(window.location.search);
+    const hash = window.location.hash;
+    return (
+      params.get("reset") === "recovery" || hash.includes("type=recovery")
+    );
+  });
+
+  function clearPasswordRecovery() {
+    setIsPasswordRecovery(false);
+  }
 
   async function loadUser() {
     try {
@@ -200,6 +216,9 @@ export function AuthProvider({
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      if (_event === "PASSWORD_RECOVERY") {
+        setIsPasswordRecovery(true);
+      }
       const currentUser = session?.user ?? null;
 
       if (currentUser) {
@@ -289,6 +308,10 @@ export function AuthProvider({
   }
 
   const role = staff?.user_roles ?? null;
+  const mustChangePassword = Boolean(
+    staff?.must_change_password === true ||
+      (staff?.team && /\|\|pw:[a-zA-Z0-9_]+:1/.test(staff.team))
+  );
 
   return (
     <AuthContext.Provider
@@ -297,6 +320,9 @@ export function AuthProvider({
         staff,
         role,
         loading,
+        isPasswordRecovery,
+        mustChangePassword,
+        clearPasswordRecovery,
         signOut,
         refreshStaff,
       }}
