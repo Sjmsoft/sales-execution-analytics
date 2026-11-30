@@ -203,7 +203,7 @@ export const CALL_MATRIX_PRESETS: Record<
   },
   chain_of_command: {
     label: "Standard Chain of Command",
-    description: "National & Regional Managers call anyone; Field Reps (BAs/VSRs) call SEs, RSMs, HR, Admin & peers.",
+    description: "National & Regional Managers call anyone; Field Reps (BAs/VSRs) call TMs, RSMs, HR, Admin & peers.",
     matrix: {
       administrator: [...ALL_COMM_ROLE_KEYS],
       hr: [...ALL_COMM_ROLE_KEYS],
@@ -216,7 +216,7 @@ export const CALL_MATRIX_PRESETS: Record<
   },
   management_top_down: {
     label: "Management & Escalation Only",
-    description: "Managers call all field teams; BAs & VSRs can only call their supervisors (SE/RSM) or HR.",
+    description: "Managers call all field teams; BAs & VSRs can only call their supervisors (TM/RSM) or HR.",
     matrix: {
       administrator: [...ALL_COMM_ROLE_KEYS],
       hr: [...ALL_COMM_ROLE_KEYS],

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Search,
   Phone,
@@ -83,6 +83,7 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
 
 export default function Messages() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { staff, role } = useAuth();
   const currentUserId = staff?.id || "current-user";
   const currentUserRole = normalizeCommRoleKey(
@@ -188,10 +189,26 @@ export default function Messages() {
       if (active) {
         setUsers(data.users);
         setConversations(data.conversations);
-        // On desktop (> 768px), auto-select the first conversation; on mobile, show the inbox list first
-        const isMobileViewport = typeof window !== "undefined" && window.innerWidth <= 768;
-        if (!isMobileViewport && data.conversations.length > 0) {
-          setSelectedConvId(data.conversations[0].id);
+
+        // Deep-link support from Team directory (?userId=<id>)
+        const targetUserId = searchParams.get("userId");
+        const targetUser = targetUserId
+          ? data.users.find((u) => u.id === targetUserId && u.id !== currentUserId)
+          : undefined;
+
+        if (targetUser) {
+          const conv = await createDirectConversation(currentUserId, targetUser);
+          if (active) {
+            setConversations(getStoredConversations());
+            setSelectedConvId(conv.id);
+            setSearchParams({}, { replace: true });
+          }
+        } else {
+          // On desktop (> 768px), auto-select the first conversation; on mobile, show the inbox list first
+          const isMobileViewport = typeof window !== "undefined" && window.innerWidth <= 768;
+          if (!isMobileViewport && data.conversations.length > 0) {
+            setSelectedConvId(data.conversations[0].id);
+          }
         }
         setLoading(false);
       }

@@ -20,6 +20,7 @@ import { loadUserAccounts } from "../services/userManagementService";
 import { getSales, type Sale } from "../services/salesService";
 import { getVisits, type VisitRecord } from "../services/visitsService";
 import { formatCurrencyNaira } from "../services/teamActivityService";
+import { formatRoleName } from "../services/messagingService";
 import {
   getUserScope,
   filterStaffByScope,
@@ -103,7 +104,28 @@ export default function Staff() {
         setTotalSalesCount(sales.length);
         setTotalSalesRevenue(totalRev);
 
-        // 7-day activity calculation
+        // Track latest visit/check-in date per staff member so Last Activity includes field visits
+        const staffLastVisitMap = new Map<string, string>();
+        visits.forEach((v) => {
+          const staffNameKey = (v.staff || "").trim().toLowerCase();
+          if (!staffNameKey || !v.date) return;
+          const prev = staffLastVisitMap.get(staffNameKey) || "";
+          if (!prev || v.date > prev) {
+            staffLastVisitMap.set(staffNameKey, v.date);
+          }
+        });
+
+        // Map current directory members by name/id so 7-day active rate cannot exceed 100% due to former staff
+        const directoryNameToId = new Map<string, string>();
+        const directoryIdSet = new Set<string>();
+        users.forEach((u) => {
+          const idKey = (u.id || "").toLowerCase();
+          const nameKey = (u.name || "").trim().toLowerCase();
+          if (idKey) directoryIdSet.add(idKey);
+          if (nameKey && idKey) directoryNameToId.set(nameKey, idKey);
+        });
+
+        // 7-day activity calculation (scoped strictly to current directory members)
         const sevenDaysAgo = new Date();
         sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
         const sevenDaysIso = sevenDaysAgo.toISOString().slice(0, 10);
@@ -111,14 +133,25 @@ export default function Staff() {
         const activeStaffIn7Days = new Set<string>();
         sales.forEach((s) => {
           const d = (s.sale_date || s.created_at || "").slice(0, 10);
-          if (d >= sevenDaysIso && s.staff) activeStaffIn7Days.add(s.staff.toLowerCase());
+          if (d < sevenDaysIso) return;
+          const idKey = (s.staff_id || "").toLowerCase();
+          const nameKey = (s.staff || "").trim().toLowerCase();
+          if (idKey && directoryIdSet.has(idKey)) {
+            activeStaffIn7Days.add(idKey);
+          } else if (nameKey && directoryNameToId.has(nameKey)) {
+            activeStaffIn7Days.add(directoryNameToId.get(nameKey)!);
+          }
         });
         visits.forEach((v) => {
-          if (v.date >= sevenDaysIso && v.staff) activeStaffIn7Days.add(v.staff.toLowerCase());
+          if (v.date < sevenDaysIso) return;
+          const nameKey = (v.staff || "").trim().toLowerCase();
+          if (nameKey && directoryNameToId.has(nameKey)) {
+            activeStaffIn7Days.add(directoryNameToId.get(nameKey)!);
+          }
         });
 
         const activeRate = users.length > 0
-          ? Math.round((activeStaffIn7Days.size / users.length) * 100)
+          ? Math.min(100, Math.round((activeStaffIn7Days.size / users.length) * 100))
           : 0;
         setActiveRatePct(activeRate);
 
@@ -131,15 +164,22 @@ export default function Staff() {
             ? (parts[0][0] + parts[1][0]).toUpperCase()
             : (parts[0]?.[0] || "U").toUpperCase();
 
-          const sStats = staffSalesMap.get(u.name.toLowerCase()) || staffSalesMap.get(u.id.toLowerCase()) || {
+          const sStats = staffSalesMap.get(nameTrim.toLowerCase()) || staffSalesMap.get(u.id.toLowerCase()) || {
             count: 0,
             revenue: 0,
             lastDate: "",
           };
+          const lastVisitDate = staffLastVisitMap.get(nameTrim.toLowerCase()) || "";
+          const latestActivityDate =
+            sStats.lastDate && lastVisitDate
+              ? sStats.lastDate > lastVisitDate
+                ? sStats.lastDate
+                : lastVisitDate
+              : sStats.lastDate || lastVisitDate;
 
           let lastAct = "No activity";
-          if (sStats.lastDate) {
-            const dt = new Date(sStats.lastDate);
+          if (latestActivityDate) {
+            const dt = new Date(latestActivityDate);
             lastAct = dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
           } else if (u.is_active) {
             lastAct = "Active";
@@ -149,7 +189,7 @@ export default function Staff() {
             id: u.id,
             name: u.name || "Staff Member",
             email: u.email || "—",
-            role: u.role_key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+            role: formatRoleName(u.role_key),
             region: u.region || "All Region",
             salesCount: sStats.count,
             revenue: sStats.revenue,
@@ -590,7 +630,7 @@ export default function Staff() {
                     <td style={{ textAlign: "right" }}>
                       <button
                         type="button"
-                        onClick={() => navigate("/messages")}
+                        onClick={() => navigate(`/messages?userId=${encodeURIComponent(member.id)}`)}
                         title={`Message or call ${member.name}`}
                         style={{
                           display: "inline-flex",

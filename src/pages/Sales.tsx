@@ -20,7 +20,10 @@ import {
   type SentInvoiceRecord,
 } from "../services/invoiceEmailService";
 import { addNotification } from "../services/notificationService";
+import { formatRoleName } from "../services/messagingService";
+import { formatCompactCurrency } from "../services/teamActivityService";
 import { TableSkeleton } from "../components/ui/Skeleton";
+import { SearchableSelect } from "../components/ui/SearchableSelect";
 import { useMinimumLoading } from "../hooks/useMinimumLoading";
 import "../sales-tracker.css";
 import {
@@ -30,7 +33,6 @@ import {
   Calendar,
   Check,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Coins,
@@ -166,7 +168,6 @@ export default function Sales() {
   const [statusTab, setStatusTab] = useState<"all" | "paid" | "partial" | "unpaid">("all");
   const [outletFilter, setOutletFilter] = useState("all");
   const [repFilter, setRepFilter] = useState("all");
-  const [staffFilter, setStaffFilter] = useState("all");
   const [periodFilter, setPeriodFilter] = useState("all");
   const [regionFilter, setRegionFilter] = useState("all");
   const [startDate, setStartDate] = useState("");
@@ -461,7 +462,7 @@ export default function Sales() {
       window.clearInterval(refreshInterval);
       void supabase.removeChannel(channel);
     };
-  }, [startDate, endDate]);
+  }, [loadSales]);
 
   // Derived options for dropdown filters
   const outletsOptions = useMemo(() => {
@@ -485,7 +486,11 @@ export default function Sales() {
 
     staffList.forEach((s) => {
       if (repRoleKeys.has(s.role_key || "")) {
-        map.set(s.id, { id: s.id, name: s.name, role_name: s.role_name });
+        map.set(s.id, {
+          id: s.id,
+          name: s.name,
+          role_name: formatRoleName(s.role_key || s.role_name || ""),
+        });
       }
     });
 
@@ -497,7 +502,11 @@ export default function Sales() {
         s.staff &&
         !map.has(s.staff_id)
       ) {
-        map.set(s.staff_id, { id: s.staff_id, name: s.staff, role_name: s.staff_role });
+        map.set(s.staff_id, {
+          id: s.staff_id,
+          name: s.staff,
+          role_name: formatRoleName(s.staff_role),
+        });
       }
     });
 
@@ -539,7 +548,6 @@ export default function Sales() {
     setStatusTab("all");
     setOutletFilter("all");
     setRepFilter("all");
-    setStaffFilter("all");
     setPeriodFilter("all");
     setRegionFilter("all");
     setStartDate("");
@@ -548,52 +556,38 @@ export default function Sales() {
     setCurrentPage(1);
   }
 
-  // Active filter count
+  // Reset pagination to page 1 whenever filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusTab, outletFilter, repFilter, regionFilter, periodFilter, startDate, endDate, search]);
+
+  // Active filter count (avoid double-counting periodFilter + its derived startDate/endDate)
   const activeFiltersCount = useMemo(() => {
     let count = 0;
     if (statusTab !== "all") count++;
     if (outletFilter !== "all") count++;
     if (repFilter !== "all") count++;
-    if (staffFilter !== "all") count++;
     if (periodFilter !== "all") count++;
+    else if (startDate || endDate) count++;
     if (regionFilter !== "all") count++;
-    if (startDate || endDate) count++;
     if (search.trim()) count++;
     return count;
-  }, [statusTab, outletFilter, repFilter, staffFilter, periodFilter, regionFilter, startDate, endDate, search]);
+  }, [statusTab, outletFilter, repFilter, periodFilter, regionFilter, startDate, endDate, search]);
 
-  // Filtering engine
-  const filteredSales = useMemo(() => {
+  // Base filtering engine (all filters EXCEPT statusTab so status tabs stay in sync with active filters)
+  const baseFilteredSales = useMemo(() => {
     return sales.filter((sale) => {
-      // 1. Status Tab Filter
-      if (statusTab !== "all") {
-        const total = Number(sale.total_amount ?? 0);
-        const paid = Number(sale.amount_paid ?? 0);
-        const bal = Number(sale.balance ?? total - paid);
-        const isPaid = paid >= total || bal <= 0;
-        const isPartial = paid > 0 && bal > 0;
-
-        if (statusTab === "paid" && !isPaid) return false;
-        if (statusTab === "partial" && !isPartial) return false;
-        if (statusTab === "unpaid" && (isPaid || isPartial)) return false;
-      }
-
-      // 2. Outlet
+      // 1. Outlet
       if (outletFilter !== "all") {
         if (sale.outlet_id !== outletFilter && sale.outlet !== outletFilter) return false;
       }
 
-      // 3. Rep
+      // 2. Rep
       if (repFilter !== "all") {
         if (sale.staff_id !== repFilter && sale.staff !== repFilter) return false;
       }
 
-      // 4. Staff
-      if (staffFilter !== "all") {
-        if (sale.staff_id !== staffFilter && sale.staff !== staffFilter) return false;
-      }
-
-      // 5. Region
+      // 3. Region
       if (regionFilter !== "all") {
         const matchReg =
           sale.outlet_region === regionFilter ||
@@ -602,11 +596,11 @@ export default function Sales() {
         if (!matchReg) return false;
       }
 
-      // 6. Date Range
+      // 4. Date Range
       if (startDate && sale.sale_date && sale.sale_date < startDate) return false;
       if (endDate && sale.sale_date && sale.sale_date > endDate) return false;
 
-      // 7. Search text
+      // 5. Search text
       if (search.trim()) {
         const query = search.toLowerCase();
         const haystack = [
@@ -628,7 +622,23 @@ export default function Sales() {
 
       return true;
     });
-  }, [sales, statusTab, outletFilter, repFilter, staffFilter, regionFilter, startDate, endDate, search]);
+  }, [sales, outletFilter, repFilter, regionFilter, startDate, endDate, search]);
+
+  // Filtering engine with Status Tab applied
+  const filteredSales = useMemo(() => {
+    if (statusTab === "all") return baseFilteredSales;
+    return baseFilteredSales.filter((sale) => {
+      const total = Number(sale.total_amount ?? 0);
+      const paid = Number(sale.amount_paid ?? 0);
+      const bal = Math.max(0, Number(sale.balance ?? total - paid));
+      const isPaid = paid >= total || bal <= 0;
+      const isPartial = paid > 0 && bal > 0;
+
+      if (statusTab === "paid") return isPaid;
+      if (statusTab === "partial") return isPartial;
+      return !isPaid && !isPartial;
+    });
+  }, [baseFilteredSales, statusTab]);
 
   // Aggregate calculations for filtered set
   const totalGrossRevenue = useMemo(() => {
@@ -656,12 +666,31 @@ export default function Sales() {
   }, [filteredSales]);
 
   const totalTradeReceivables = useMemo(() => {
-    return filteredSales.reduce((sum, s) => sum + Number(s.balance ?? 0), 0);
+    return filteredSales.reduce((sum, s) => {
+      const total = Number(s.total_amount ?? 0);
+      const paid = Number(s.amount_paid ?? 0);
+      const bal = Math.max(0, Number(s.balance ?? total - paid));
+      return sum + bal;
+    }, 0);
+  }, [filteredSales]);
+
+  const pendingCreditStoresCount = useMemo(() => {
+    const stores = new Set<string>();
+    filteredSales.forEach((s) => {
+      const total = Number(s.total_amount ?? 0);
+      const paid = Number(s.amount_paid ?? 0);
+      const bal = Math.max(0, Number(s.balance ?? total - paid));
+      if (bal > 0) {
+        const key = (s.outlet_id || s.outlet || s.id).toLowerCase();
+        stores.add(key);
+      }
+    });
+    return stores.size;
   }, [filteredSales]);
 
   const overallCollectionRate = totalGrossRevenue > 0
     ? Math.min(100, Math.round((totalCashRealized / totalGrossRevenue) * 100))
-    : 100;
+    : 0;
 
   const averageOrderValue = filteredSales.length > 0
     ? Math.round(totalGrossRevenue / filteredSales.length)
@@ -675,18 +704,49 @@ export default function Sales() {
     return new Set(filteredSales.map((s) => s.outlet || s.outlet_id).filter(Boolean)).size;
   }, [filteredSales]);
 
-  // Status breakdown counts
+  const totalActiveDaysCount = useMemo(() => {
+    return new Set(
+      filteredSales
+        .map((s) => s.sale_date || (s.created_at ? s.created_at.split("T")[0] : ""))
+        .filter(Boolean)
+    ).size;
+  }, [filteredSales]);
+
+  const uniqueActiveRepsCount = useMemo(() => {
+    return new Set(
+      filteredSales
+        .map((s) => (s.staff_id || s.staff || "").trim().toLowerCase())
+        .filter(Boolean)
+    ).size;
+  }, [filteredSales]);
+
+  // Status breakdown counts (scoped to active non-status filters)
   const paidCount = useMemo(() => {
-    return sales.filter((s) => Number(s.balance ?? 0) <= 0 || Number(s.amount_paid ?? 0) >= Number(s.total_amount ?? 0)).length;
-  }, [sales]);
+    return baseFilteredSales.filter((s) => {
+      const total = Number(s.total_amount ?? 0);
+      const paid = Number(s.amount_paid ?? 0);
+      const bal = Math.max(0, Number(s.balance ?? total - paid));
+      return bal <= 0 || paid >= total;
+    }).length;
+  }, [baseFilteredSales]);
 
   const partialCount = useMemo(() => {
-    return sales.filter((s) => Number(s.amount_paid ?? 0) > 0 && Number(s.balance ?? 0) > 0).length;
-  }, [sales]);
+    return baseFilteredSales.filter((s) => {
+      const total = Number(s.total_amount ?? 0);
+      const paid = Number(s.amount_paid ?? 0);
+      const bal = Math.max(0, Number(s.balance ?? total - paid));
+      return paid > 0 && bal > 0;
+    }).length;
+  }, [baseFilteredSales]);
 
   const unpaidCount = useMemo(() => {
-    return sales.filter((s) => Number(s.amount_paid ?? 0) === 0 && Number(s.balance ?? 0) > 0).length;
-  }, [sales]);
+    return baseFilteredSales.filter((s) => {
+      const total = Number(s.total_amount ?? 0);
+      const paid = Number(s.amount_paid ?? 0);
+      const bal = Math.max(0, Number(s.balance ?? total - paid));
+      return paid === 0 && bal > 0;
+    }).length;
+  }, [baseFilteredSales]);
 
   // ── ADVANCED ANALYTICS COMPUTATIONS FOR CHARTS ──
 
@@ -872,7 +932,7 @@ export default function Sales() {
       if (!map.has(repName)) {
         map.set(repName, {
           name: repName,
-          role: s.staff_role || "Representative",
+          role: s.staff_role ? formatRoleName(s.staff_role) : "Representative",
           revenue: 0,
           units: 0,
           paid: 0,
@@ -887,13 +947,13 @@ export default function Sales() {
     });
 
     return Array.from(map.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 6)
       .map((r, idx) => ({
         ...r,
-        collectionRate: r.revenue > 0 ? Math.round((r.paid / r.revenue) * 100) : 100,
+        collectionRate: r.revenue > 0 ? Math.min(100, Math.round((r.paid / r.revenue) * 100)) : 0,
         rank: idx + 1,
-      }))
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 6);
+      }));
   }, [filteredSales]);
 
   // Pagination calculations
@@ -1159,7 +1219,9 @@ export default function Sales() {
           </div>
           <strong className="kpi-value">{formatCurrency(totalTradeReceivables)}</strong>
           <div className="kpi-footer">
-            <span className="kpi-sub-text">{unpaidCount + partialCount} Pending Stores</span>
+            <span className="kpi-sub-text">
+              {pendingCreditStoresCount} Pending {pendingCreditStoresCount === 1 ? "Store" : "Stores"}
+            </span>
             <span className={`kpi-chip ${totalTradeReceivables > 0 ? "chip-warning" : "chip-success"}`}>
               {totalTradeReceivables > 0 ? "Credit Exposure" : "Zero Debt"}
             </span>
@@ -1180,7 +1242,7 @@ export default function Sales() {
             <span className="kpi-chip chip-brand">
               {uniqueActiveOutlets > 0 && filteredSales.length > 0
                 ? `${(filteredSales.length / uniqueActiveOutlets).toFixed(1)} Orders/Store`
-                : "1.0 Orders/Store"}
+                : "0.0 Orders/Store"}
             </span>
           </div>
         </div>
@@ -1194,12 +1256,14 @@ export default function Sales() {
             </div>
           </div>
           <strong className="kpi-value">
-            {timelineData.length > 0
-              ? `${Math.round(totalGrossRevenue / Math.max(1, timelineData.length) / 1000)}k / Day`
-              : `${Math.round(totalGrossRevenue / 1000)}k Total`}
+            {totalActiveDaysCount > 0
+              ? `${formatCompactCurrency(Math.round(totalGrossRevenue / totalActiveDaysCount))} / Day`
+              : "₦0 / Day"}
           </strong>
           <div className="kpi-footer">
-            <span className="kpi-sub-text">{repLeaderboard.length} Active Field Agents</span>
+            <span className="kpi-sub-text">
+              {uniqueActiveRepsCount} Active Field {uniqueActiveRepsCount === 1 ? "Agent" : "Agents"}
+            </span>
             <span className="kpi-chip chip-success">Top Run-Rate</span>
           </div>
         </div>
@@ -1274,12 +1338,12 @@ export default function Sales() {
                       {/* Y-Axis Labels */}
                       <text x="35" y="24" textAnchor="end" className="chart-axis-label">
                         {chartMetric === "revenue"
-                          ? `₦${(maxTimelineMetric / 1000).toFixed(0)}k`
+                          ? formatCompactCurrency(maxTimelineMetric)
                           : maxTimelineMetric}
                       </text>
                       <text x="35" y="99" textAnchor="end" className="chart-axis-label">
                         {chartMetric === "revenue"
-                          ? `₦${(maxTimelineMetric / 2000).toFixed(0)}k`
+                          ? formatCompactCurrency(maxTimelineMetric / 2)
                           : Math.round(maxTimelineMetric / 2)}
                       </text>
                       <text x="35" y="174" textAnchor="end" className="chart-axis-label">
@@ -1630,7 +1694,7 @@ export default function Sales() {
               onClick={() => setStatusTab("all")}
             >
               <span>All Transactions</span>
-              <span className="tab-count">{sales.length}</span>
+              <span className="tab-count">{baseFilteredSales.length}</span>
             </button>
             <button
               type="button"
@@ -1693,79 +1757,78 @@ export default function Sales() {
           </div>
 
           {/* Period Presets */}
-          <div className="filter-select-wrap">
-            <Calendar size={14} className="select-icon" />
-            <select
-              value={periodFilter}
-              onChange={(e) => handlePeriodChange(e.target.value)}
-              className="filter-select"
-            >
-              <option value="all">All Posting Periods</option>
-              <option value="today">Today</option>
-              <option value="yesterday">Yesterday</option>
-              <option value="this_week">This Week</option>
-              <option value="last_week">Last Week</option>
-              <option value="this_month">This Month</option>
-              <option value="last_month">Last Month</option>
-              <option value="this_quarter">This Quarter</option>
-              <option value="this_year">This Year</option>
-            </select>
-            <ChevronDown size={13} className="select-chevron" />
-          </div>
+          <SearchableSelect
+            value={periodFilter}
+            onChange={handlePeriodChange}
+            icon={<Calendar size={14} />}
+            placeholder="All Posting Periods"
+            searchPlaceholder="Search period..."
+            ariaLabel="Filter by posting period"
+            options={[
+              { value: "all", label: "All Posting Periods" },
+              { value: "today", label: "Today" },
+              { value: "yesterday", label: "Yesterday" },
+              { value: "this_week", label: "This Week" },
+              { value: "last_week", label: "Last Week" },
+              { value: "this_month", label: "This Month" },
+              { value: "last_month", label: "Last Month" },
+              { value: "this_quarter", label: "This Quarter" },
+              { value: "this_year", label: "This Year" },
+            ]}
+          />
 
           {/* Outlet Selector */}
-          <div className="filter-select-wrap">
-            <Store size={14} className="select-icon" />
-            <select
-              value={outletFilter}
-              onChange={(e) => setOutletFilter(e.target.value)}
-              className="filter-select"
-            >
-              <option value="all">All Retail Outlets</option>
-              {outletsOptions.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={13} className="select-chevron" />
-          </div>
+          <SearchableSelect
+            value={outletFilter}
+            onChange={setOutletFilter}
+            icon={<Store size={14} />}
+            placeholder="All Retail Outlets"
+            searchPlaceholder="Search outlets..."
+            ariaLabel="Filter by retail outlet"
+            options={[
+              { value: "all", label: "All Retail Outlets" },
+              ...outletsOptions.map((o) => ({
+                value: o.id,
+                label: o.name,
+              })),
+            ]}
+          />
 
           {/* Sales Rep Selector */}
-          <div className="filter-select-wrap">
-            <User size={14} className="select-icon" />
-            <select
-              value={repFilter}
-              onChange={(e) => setRepFilter(e.target.value)}
-              className="filter-select"
-            >
-              <option value="all">All Sales Reps</option>
-              {repsOptions.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name} {r.role_name ? `(${r.role_name})` : ""}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={13} className="select-chevron" />
-          </div>
+          <SearchableSelect
+            value={repFilter}
+            onChange={setRepFilter}
+            icon={<User size={14} />}
+            placeholder="All Sales Reps"
+            searchPlaceholder="Search rep or role..."
+            ariaLabel="Filter by sales representative"
+            options={[
+              { value: "all", label: "All Sales Reps" },
+              ...repsOptions.map((r) => ({
+                value: r.id,
+                label: r.name,
+                sublabel: r.role_name || undefined,
+                keywords: r.role_name || undefined,
+              })),
+            ]}
+          />
 
           {/* Territory / Region Selector */}
-          <div className="filter-select-wrap">
-            <MapPin size={14} className="select-icon" />
-            <select
-              value={regionFilter}
-              onChange={(e) => setRegionFilter(e.target.value)}
-              className="filter-select"
-            >
-              <option value="all">All Regions / States</option>
-              {regionOptions.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={13} className="select-chevron" />
-          </div>
+          <SearchableSelect
+            value={regionFilter}
+            onChange={setRegionFilter}
+            icon={<MapPin size={14} />}
+            placeholder="All Regions / States"
+            searchPlaceholder="Search region or state..."
+            ariaLabel="Filter by region or state"
+            options={[
+              { value: "all", label: "All Regions / States" },
+              ...regionOptions.map((r) => ({
+                value: r,
+                label: r,
+              })),
+            ]}
+          />
         </div>
 
         {/* Active Filter Chips */}
@@ -1925,7 +1988,7 @@ export default function Sales() {
                             <div>
                               <span className="cell-rep-name">{sale.staff || "Sales Rep"}</span>
                               {sale.staff_role && (
-                                <span className="cell-rep-role">{sale.staff_role}</span>
+                                <span className="cell-rep-role">{formatRoleName(sale.staff_role)}</span>
                               )}
                             </div>
                           </div>

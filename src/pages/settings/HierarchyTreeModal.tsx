@@ -112,7 +112,7 @@ export function HierarchyTreeModal({
                 {rsmUsers.length} RSMs
               </span>
               <span style={{ background: "#f0fdf4", color: "#166534", padding: "3px 8px", borderRadius: "999px" }}>
-                {seUsers.length} SEs
+                {seUsers.length} TMs
               </span>
               <span style={{ background: "#fce7f3", color: "#9d174d", padding: "3px 8px", borderRadius: "999px" }}>
                 {fieldUsers.length} Field Reps
@@ -207,14 +207,14 @@ export function HierarchyTreeModal({
                         <span>RSM &bull; {rsm.region}</span>
                       </div>
                       <span style={{ fontSize: "10.5px", fontWeight: 700, background: "#f1f5f9", padding: "2px 6px", borderRadius: "999px", color: "#334155" }}>
-                        {subSes.length} SE{subSes.length === 1 ? "" : "s"}
+                        {subSes.length} TM{subSes.length === 1 ? "" : "s"}
                       </span>
                     </div>
 
-                    {/* Subordinate SEs */}
+                    {/* Subordinate TMs */}
                     {subSes.length > 0 && (
                       <div className="hierarchy-subordinates-box">
-                        <span className="hierarchy-sub-title">Supervised SEs ({subSes.length}):</span>
+                        <span className="hierarchy-sub-title">Supervised TMs ({subSes.length}):</span>
                         {subSes.map((se) => {
                           const subField = fieldUsers.filter((f) => f.reports_to_id === se.id);
                           return (
@@ -226,7 +226,7 @@ export function HierarchyTreeModal({
                               >
                                 <div>
                                   <strong>{se.name}</strong>
-                                  <span>SE &bull; {se.region}</span>
+                                  <span>TM &bull; {se.region}</span>
                                 </div>
                                 {subField.length > 0 && (
                                   <span style={{ fontSize: "10px", fontWeight: 700, background: "#f8fafc", padding: "1px 6px", borderRadius: "999px", color: "#475569" }}>

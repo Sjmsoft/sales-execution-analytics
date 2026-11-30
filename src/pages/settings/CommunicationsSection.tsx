@@ -630,7 +630,7 @@ export function CommunicationsSection() {
                 mode: "role_tiered" as DirectoryVisibilityMode,
                 title: "Role-Tiered Visibility (Recommended)",
                 badge: "Enterprise Default",
-                desc: "Admin, HR & NSM see all regions nationwide. RSMs, SEs, BAs & VSRs see only staff in their assigned region(s).",
+                desc: "Admin, HR & NSM see all regions nationwide. RSMs, TMs, BAs & VSRs see only staff in their assigned region(s).",
               },
               {
                 mode: "same_region_only" as DirectoryVisibilityMode,
@@ -1124,7 +1124,7 @@ export function CommunicationsSection() {
                   Management Cross-Region Calling
                 </strong>
                 <span style={{ fontSize: 11.5, color: "#64748b" }}>
-                  Allow RSMs &amp; SEs to call staff across other regions when visible.
+                  Allow RSMs &amp; TMs to call staff across other regions when visible.
                 </span>
               </div>
               <input

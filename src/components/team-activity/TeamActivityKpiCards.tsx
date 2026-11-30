@@ -4,7 +4,10 @@ import {
   ClipboardCheck,
   Store,
 } from "lucide-react";
-import type { TeamActivityMetrics } from "../../services/teamActivityService";
+import {
+  formatCompactCurrency,
+  type TeamActivityMetrics,
+} from "../../services/teamActivityService";
 
 interface TeamActivityKpiCardsProps {
   metrics: TeamActivityMetrics;
@@ -26,11 +29,7 @@ export default function TeamActivityKpiCards({
     );
   }
 
-  // Format revenue clearly (e.g. ₦36823k as shown in screenshot with clean formatting)
-  const formattedRevenueShort =
-    metrics.totalRevenue >= 1_000_000
-      ? `₦${(metrics.totalRevenue / 1_000).toFixed(0)}k`
-      : `₦${metrics.totalRevenue.toLocaleString()}`;
+  const formattedRevenueShort = formatCompactCurrency(metrics.totalRevenue);
 
   const unitsDisplay =
     metrics.unitsMovedTotal >= 1000

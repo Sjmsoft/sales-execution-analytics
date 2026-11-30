@@ -124,6 +124,32 @@ export function parseUnitType(val: unknown): number {
   return 1; // Bottles
 }
 
+export function getPaymentMethodLabel(method: number | null | undefined): string {
+  if (method === 2) return "Bank Transfer";
+  if (method === 3) return "POS Terminal";
+  return "Cash";
+}
+
+export function parsePaymentMethod(val: unknown, notes?: string | null): number {
+  if (typeof val === "number" && (val === 1 || val === 2 || val === 3)) return val;
+  const raw = String(val ?? "").toLowerCase().trim();
+  if (raw === "2" || raw.includes("transfer") || raw.includes("bank")) return 2;
+  if (raw === "3" || raw.includes("pos") || raw.includes("card")) return 3;
+  if (raw === "1" || raw.includes("cash")) return 1;
+
+  // Fallback: inspect structured tag or keywords in notes
+  if (notes) {
+    const tagMatch = notes.match(/\[Payment:\s*([^\]]+)\]/i);
+    if (tagMatch) {
+      const tagged = tagMatch[1].toLowerCase();
+      if (tagged.includes("transfer") || tagged.includes("bank")) return 2;
+      if (tagged.includes("pos") || tagged.includes("card")) return 3;
+      if (tagged.includes("cash")) return 1;
+    }
+  }
+  return 1; // Default Cash
+}
+
 export function parseSaleDateToIso(raw: unknown): string {
   if (!raw) return "";
   const s = String(raw).trim();
@@ -267,6 +293,11 @@ export async function getSales(
           const quantity = Number(row["Quantity"] ?? row.quantity ?? 0);
           const unitType = parseUnitType(row["Unit Type"] ?? row.unit_type);
           const paymentStatus = parsePaymentStatus(row["Payment Status"] ?? row.payment_status);
+          const rawNotes = row["Notes"] || row.notes || null;
+          const paymentMethod = parsePaymentMethod(
+            row["Payment Method"] ?? row.payment_method,
+            rawNotes
+          );
 
           const rawSaleDate = row["Sale Date"] || row.sale_date || row["Created On"] || row.created_at;
           const parsedSaleDate = parseSaleDateToIso(rawSaleDate);
@@ -282,6 +313,7 @@ export async function getSales(
             amount_paid: amountPaid,
             balance,
             payment_status: paymentStatus,
+            payment_method: paymentMethod,
             reference: ref,
             transaction_id: txnId,
             staff: staffName || matchedStaff?.name || null,
@@ -293,7 +325,7 @@ export async function getSales(
             outlet_region: matchedOutlet?.region_id || matchedOutlet?.state || row.outlet_region,
             outlet_state: matchedOutlet?.state || row.outlet_state,
             drink_type: drinkName || null,
-            notes: row["Notes"] || row.notes || null,
+            notes: rawNotes,
             status: row["Status"] || row.status || "Active",
           };
         });
@@ -439,6 +471,9 @@ export async function createMultipleSales(input: CreateMultipleSalesInput) {
       itemPaymentStatus === 2 ? "Paid" : itemPaymentStatus === 1 ? "Partial" : "Pending";
     const drinkName = drinkNameMap.get(item.drinkTypeId) || "Beverage";
 
+    const paymentMethodTag = `[Payment: ${getPaymentMethodLabel(paymentMethod)}]`;
+    const saleNote = `Recorded from application ${paymentMethodTag}`;
+
     return {
       "Transaction ID": transactionId,
       "Reference": `SALE-${timestamp}-${index + 1}`,
@@ -453,7 +488,7 @@ export async function createMultipleSales(input: CreateMultipleSalesInput) {
       "Balance": itemBalance.toLocaleString("en-US", { minimumFractionDigits: 2 }),
       "Payment Status": paymentStatusStr,
       "Currency": "Nigerian Naira",
-      "Notes": "Recorded from application",
+      "Notes": saleNote,
       "Status": "Active",
       "Created On": new Date().toLocaleString("en-US"),
       "Modified On": new Date().toLocaleString("en-US"),
@@ -470,6 +505,7 @@ export async function createMultipleSales(input: CreateMultipleSalesInput) {
       amount_paid: itemPaid,
       balance: itemBalance,
       payment_status: paymentStatusStr,
+      notes: saleNote,
       created_at: new Date().toISOString(),
     };
   });
@@ -679,19 +715,16 @@ export async function updateSale(
 }
 
 export async function deleteSale(id: string): Promise<void> {
-  // Remove from local storage
-  const localSales = getLocalSales();
-  saveLocalSales(localSales.filter((s) => s.id !== id));
-
-  // If remote Supabase record, delete from Supabase
+  // If remote Supabase record, delete from Supabase first so RLS failures don't silently desync UI
   if (!id.startsWith("local-")) {
-    try {
-      const { error } = await supabase.from("sales").delete().eq("id", id);
-      if (error) {
-        console.warn("Supabase sales delete notice:", error);
-      }
-    } catch (err) {
-      console.warn("Notice: remote sales delete failed:", err);
+    const { error } = await supabase.from("sales").delete().eq("id", id);
+    if (error) {
+      console.warn("Supabase sales delete error:", error);
+      throw new Error(error.message || "Failed to delete sale from database.");
     }
   }
+
+  // Remove from local storage cache once remote delete succeeds (or for local-only records)
+  const localSales = getLocalSales();
+  saveLocalSales(localSales.filter((s) => s.id !== id));
 }

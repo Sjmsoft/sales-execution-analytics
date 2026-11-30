@@ -152,8 +152,11 @@ export function getUserScope(staff: any | null, role: any | null): UserScope {
       roleKey === "rsm" ||
       roleKey === "sales_executive" ||
       roleKey === "se" ||
+      roleKey === "tm" ||
+      roleKey === "trade_manager" ||
       roleName.includes("regional sales") ||
       roleName.includes("sales executive") ||
+      roleName.includes("trade manager") ||
       role?.can_manage_staff === true ||
       role?.hierarchy_level === 3);
 
