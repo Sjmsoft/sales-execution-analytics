@@ -30,6 +30,7 @@ import {
 } from "../services/biometricAuthService";
 import {
   sendPasswordResetEmail,
+  sendLoginNotificationEmail,
   clearPasswordResetRequirement,
   changeUserPassword,
   getAdminSupportWhatsAppPhone,
@@ -147,6 +148,17 @@ export default function Login() {
           signedInAt: new Date().toISOString(),
         })
       );
+
+      // Dispatch Brevo Login Security Notification email asynchronously (non-blocking)
+      void sendLoginNotificationEmail({
+        email: result.user?.email ?? email.trim(),
+        staffName:
+          (result.user?.user_metadata as { full_name?: string; name?: string } | undefined)
+            ?.full_name ||
+          (result.user?.user_metadata as { name?: string } | undefined)?.name ||
+          email.trim().split("@")[0],
+        loginMethod: "Email & Password",
+      });
     } catch (err: unknown) {
       setError(
         err instanceof Error
@@ -174,6 +186,14 @@ export default function Login() {
           signedInAt: new Date().toISOString(),
         })
       );
+
+      // Dispatch Brevo Login Security Notification email asynchronously (non-blocking)
+      if (res.email || email.trim()) {
+        void sendLoginNotificationEmail({
+          email: res.email || email.trim(),
+          loginMethod: "Fingerprint / Biometric Passkey",
+        });
+      }
     } catch (err: unknown) {
       setError(
         err instanceof Error

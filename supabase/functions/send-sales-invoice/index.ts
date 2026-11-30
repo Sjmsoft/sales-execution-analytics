@@ -20,7 +20,7 @@ interface InvoiceEmailAttachment {
 }
 
 interface InvoiceEmailRequest {
-  action?: "send" | "verify" | "password_reset";
+  action?: "send" | "verify" | "password_reset" | "login_notification" | "password_credentials";
   apiKeyOverride?: string; // only used when admin clicks "Verify Connection" before saving
   to?: string;
   email?: string;
@@ -37,6 +37,14 @@ interface InvoiceEmailRequest {
   invoiceNumber?: string;
   recipientName?: string;
   attachments?: InvoiceEmailAttachment[];
+  // Login notification & password credentials metadata
+  staffName?: string;
+  loginMethod?: string;
+  deviceInfo?: string;
+  loginTime?: string;
+  portalUrl?: string;
+  tempPassword?: string;
+  mustChangeOnLogin?: boolean;
 }
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
@@ -270,6 +278,259 @@ Deno.serve(async (req: Request) => {
         success: true,
         provider: "Brevo",
         message: `Password reset link sent to ${targetEmail}.`,
+      });
+    }
+
+    // ── ACTION 0B: LOGIN SECURITY NOTIFICATION EMAIL VIA BREVO ──
+    if (action === "login_notification") {
+      const targetEmail = (payload.email || payload.to || "").trim().toLowerCase();
+      if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+        return jsonResponse({ success: false, error: "Valid recipient email required." }, 200);
+      }
+
+      if (!brevoApiKey) {
+        return jsonResponse(
+          { success: false, error: "Brevo API key is not configured on the server." },
+          200
+        );
+      }
+
+      const senderName = (dbSettings?.sender_name || "Pen Edge Limited").trim();
+      const senderEmail = (
+        dbSettings?.sender_email ||
+        Deno.env.get("INVOICE_FROM_EMAIL") ||
+        "invoices@penedgelimited.com"
+      ).trim();
+
+      const displayName = (payload.staffName || targetEmail.split("@")[0]).trim();
+      const loginMethod = (payload.loginMethod || "Email & Password").trim();
+      const deviceInfo = (payload.deviceInfo || "Web Browser").trim();
+      const loginTime = (
+        payload.loginTime ||
+        new Date().toLocaleString("en-NG", {
+          dateStyle: "medium",
+          timeStyle: "short",
+          timeZone: "Africa/Lagos",
+        })
+      ).trim();
+      const portalUrl = (payload.portalUrl || "https://penedgelimited.com").trim();
+      const securityUrl = `${portalUrl.replace(/\/+$/, "")}/settings?tab=security`;
+
+      const loginHtml = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;padding:28px 14px;background:#f1f5f9;font-family:'Segoe UI',Inter,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 18px rgba(15,23,42,0.06);">
+    <div style="background:linear-gradient(135deg,#064e3b 0%,#0b2559 100%);padding:22px 28px;color:#ffffff;">
+      <div style="font-size:19px;font-weight:800;letter-spacing:0.04em;">PEN EDGE LIMITED</div>
+      <div style="font-size:12px;color:#cbd5e1;margin-top:3px;">Sales Execution Portal • Login Security Alert</div>
+    </div>
+    <div style="padding:28px;">
+      <h2 style="margin:0 0 10px;font-size:18px;color:#0f172a;">New Sign-In to Your Account</h2>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155;">
+        Hello <strong>${displayName}</strong>, your Pen Edge Sales Execution account (<strong>${targetEmail}</strong>) was just signed in.
+      </p>
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin-bottom:20px;font-size:13px;line-height:1.7;color:#334155;">
+        <div><strong>Date &amp; Time:</strong> ${loginTime}</div>
+        <div><strong>Sign-In Method:</strong> ${loginMethod}</div>
+        <div><strong>Device / Browser:</strong> ${deviceInfo}</div>
+      </div>
+      <p style="margin:0 0 18px;font-size:13px;line-height:1.6;color:#475569;">
+        If this was you, no action is needed. If you do not recognize this sign-in, please change your password immediately:
+      </p>
+      <div style="margin:20px 0;">
+        <a href="${securityUrl}" style="display:inline-block;padding:11px 22px;background:#075544;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13.5px;font-weight:700;">
+          Review Account Security
+        </a>
+      </div>
+    </div>
+    <div style="background:#f8fafc;padding:14px 28px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;text-align:center;">
+      Pen Edge Limited • 12a Kudirat Abiola way, Alausa Ikeja, Lagos Nigeria
+    </div>
+  </div>
+</body>
+</html>`;
+
+      const loginText = [
+        "PEN EDGE LIMITED — LOGIN SECURITY ALERT",
+        "",
+        `Hello ${displayName},`,
+        `Your Pen Edge Sales Execution account (${targetEmail}) was just signed in.`,
+        "",
+        `Date & Time: ${loginTime}`,
+        `Sign-In Method: ${loginMethod}`,
+        `Device / Browser: ${deviceInfo}`,
+        "",
+        `If this wasn't you, secure your account immediately at: ${securityUrl}`,
+      ].join("\n");
+
+      const emailPayload = {
+        sender: { name: senderName, email: senderEmail },
+        to: [{ email: targetEmail, name: displayName }],
+        subject: "New Login Notification — Pen Edge Sales Execution",
+        htmlContent: loginHtml,
+        textContent: loginText,
+        tags: ["login-notification"],
+      };
+
+      const brevoRes = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": brevoApiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(emailPayload),
+      });
+
+      if (!brevoRes.ok) {
+        const errData = (await brevoRes.json().catch(() => ({}))) as { message?: string };
+        const errMsg = errData?.message || `Brevo returned HTTP ${brevoRes.status}`;
+        const isIpBlocked =
+          brevoRes.status === 401 ||
+          errMsg.toLowerCase().includes("unrecognised ip") ||
+          errMsg.toLowerCase().includes("authorised_ips");
+
+        return jsonResponse({
+          success: false,
+          isIpBlocked,
+          clientRelay: isIpBlocked ? { apiKey: brevoApiKey, payload: emailPayload } : undefined,
+          error: errMsg,
+        });
+      }
+
+      return jsonResponse({
+        success: true,
+        provider: "Brevo",
+        message: `Login notification sent to ${targetEmail}.`,
+      });
+    }
+
+    // ── ACTION 0C: SEND TEMPORARY PASSWORD CREDENTIALS VIA BREVO ──
+    if (action === "password_credentials") {
+      const targetEmail = (payload.email || payload.to || "").trim().toLowerCase();
+      const tempPw = (payload.tempPassword || "").trim();
+      if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail) || !tempPw) {
+        return jsonResponse(
+          { success: false, error: "Valid recipient email and temporary password are required." },
+          200
+        );
+      }
+
+      if (!brevoApiKey) {
+        return jsonResponse(
+          { success: false, error: "Brevo API key is not configured on the server." },
+          200
+        );
+      }
+
+      const senderName = (dbSettings?.sender_name || "Pen Edge Limited").trim();
+      const senderEmail = (
+        dbSettings?.sender_email ||
+        Deno.env.get("INVOICE_FROM_EMAIL") ||
+        "invoices@penedgelimited.com"
+      ).trim();
+
+      const displayName = (payload.staffName || targetEmail.split("@")[0]).trim();
+      const portalUrl = (payload.portalUrl || "https://penedgelimited.com").trim().replace(/\/+$/, "");
+      const loginUrl = `${portalUrl}/login`;
+      const securityUrl = `${portalUrl}/settings?tab=security`;
+      const mustChange = payload.mustChangeOnLogin !== false;
+
+      const credHtml = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;padding:28px 14px;background:#f1f5f9;font-family:'Segoe UI',Inter,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 18px rgba(15,23,42,0.06);">
+    <div style="background:#0b2559;padding:22px 28px;color:#ffffff;">
+      <div style="font-size:19px;font-weight:800;letter-spacing:0.04em;">PEN EDGE LIMITED</div>
+      <div style="font-size:12px;color:#cbd5e1;margin-top:3px;">Sales Execution Portal • Temporary Password Dispatch</div>
+    </div>
+    <div style="padding:28px;">
+      <h2 style="margin:0 0 10px;font-size:18px;color:#0f172a;">Your Account Password Has Been Reset</h2>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">
+        Hello <strong>${displayName}</strong>, an Administrator has reset your Pen Edge Sales Execution account password. Use the credentials below to sign in:
+      </p>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:16px 18px;margin-bottom:18px;font-size:13.5px;line-height:1.8;color:#0f172a;">
+        <div><strong>Login Email:</strong> ${targetEmail}</div>
+        <div><strong>Temporary Password:</strong> <span style="font-family:monospace;font-size:15px;font-weight:800;background:#ecfdf5;color:#065f46;padding:2px 8px;border-radius:6px;">${tempPw}</span></div>
+      </div>
+      ${
+        mustChange
+          ? `<p style="margin:0 0 18px;font-size:13px;line-height:1.55;color:#92400e;background:#fffbeb;border:1px solid #fde68a;padding:10px 14px;border-radius:8px;">
+              <strong>Security Notice:</strong> After signing in, you will be prompted to set your own personal password in Account Settings → Security (${securityUrl}).
+            </p>`
+          : ""
+      }
+      <div style="margin:22px 0;">
+        <a href="${loginUrl}" style="display:inline-block;padding:12px 24px;background:#075544;color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;font-weight:700;">
+          Sign In to Pen Edge Portal
+        </a>
+      </div>
+    </div>
+    <div style="background:#f8fafc;padding:14px 28px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;text-align:center;">
+      Pen Edge Limited • 12a Kudirat Abiola way, Alausa Ikeja, Lagos Nigeria
+    </div>
+  </div>
+</body>
+</html>`;
+
+      const credText = [
+        "PEN EDGE LIMITED — PASSWORD RESET CREDENTIALS",
+        "",
+        `Hello ${displayName},`,
+        "Your Pen Edge Sales Execution password has been reset by an Administrator.",
+        "",
+        `Portal: ${loginUrl}`,
+        `Email: ${targetEmail}`,
+        `Temporary Password: ${tempPw}`,
+        "",
+        mustChange
+          ? `Please change this temporary password after signing in (${securityUrl}).`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const emailPayload = {
+        sender: { name: senderName, email: senderEmail },
+        to: [{ email: targetEmail, name: displayName }],
+        subject: "Your Password Has Been Reset — Pen Edge Sales Execution",
+        htmlContent: credHtml,
+        textContent: credText,
+        tags: ["password-credentials"],
+      };
+
+      const brevoRes = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": brevoApiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(emailPayload),
+      });
+
+      if (!brevoRes.ok) {
+        const errData = (await brevoRes.json().catch(() => ({}))) as { message?: string };
+        const errMsg = errData?.message || `Brevo returned HTTP ${brevoRes.status}`;
+        const isIpBlocked =
+          brevoRes.status === 401 ||
+          errMsg.toLowerCase().includes("unrecognised ip") ||
+          errMsg.toLowerCase().includes("authorised_ips");
+
+        return jsonResponse({
+          success: false,
+          isIpBlocked,
+          clientRelay: isIpBlocked ? { apiKey: brevoApiKey, payload: emailPayload } : undefined,
+          error: errMsg,
+        });
+      }
+
+      return jsonResponse({
+        success: true,
+        provider: "Brevo",
+        message: `Temporary password credentials emailed directly via Brevo to ${targetEmail}.`,
       });
     }
 

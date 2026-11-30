@@ -20,6 +20,7 @@ import {
   getActiveTempPasswordForUser,
   getPasswordResetRecord,
   sendPasswordResetEmail,
+  sendTemporaryPasswordViaBrevo,
   buildPasswordResetShareLinks,
   formatWhatsAppPhone,
   SYSTEM_ROLES,
@@ -49,13 +50,14 @@ export function ResetPasswordDialog({ user, onClose }: ResetPasswordDialogProps)
   const [copiedCard, setCopiedCard] = useState(false);
   const [loading, setLoading] = useState(false);
   const [emailLinkSending, setEmailLinkSending] = useState(false);
+  const [brevoSendingCreds, setBrevoSendingCreds] = useState(false);
   const [passwordWasReset, setPasswordWasReset] = useState(
     () => Boolean(existingLocalRec?.tempPasswordHint)
   );
   const [statusMsg, setStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  // On mount, check if an active temporary password already exists in Supabase;
-  // otherwise immediately authenticate & persist the initial generated password in Supabase.
+  // On mount, ONLY check if an active temporary password already exists in Supabase.
+  // Do NOT silently overwrite the user's password just by opening the dialog!
   useEffect(() => {
     let cancelled = false;
     async function syncInitialTempPassword() {
@@ -65,16 +67,6 @@ export function ResetPasswordDialog({ user, onClose }: ResetPasswordDialogProps)
         setTempPassword(remote.tempPassword);
         setMustChangeOnLogin(remote.mustChangeOnLogin);
         setPasswordWasReset(true);
-      } else {
-        // Persist the initial generated password to Supabase so it works immediately
-        const res = await adminResetUserPassword(user.email, tempPassword, {
-          mustChangeOnLogin,
-          phone: phoneInput,
-          userId: user.id,
-        });
-        if (!cancelled && res.success) {
-          setPasswordWasReset(true);
-        }
       }
     }
     void syncInitialTempPassword();
@@ -250,11 +242,30 @@ export function ResetPasswordDialog({ user, onClose }: ResetPasswordDialogProps)
     window.location.href = shareLinks.smsUrl;
   }
 
-  function handleOpenMailClient() {
-    if (activeTab === "temp" && !passwordWasReset) {
-      void ensurePasswordSavedInSupabase(tempPassword);
+  async function handleSendViaBrevoEmail() {
+    setStatusMsg(null);
+    setBrevoSendingCreds(true);
+    try {
+      if (activeTab === "temp") {
+        if (!passwordWasReset) {
+          await ensurePasswordSavedInSupabase(tempPassword);
+        }
+        const res = await sendTemporaryPasswordViaBrevo({
+          email: user.email,
+          staffName: user.name,
+          tempPassword,
+          mustChangeOnLogin,
+        });
+        setStatusMsg({
+          type: res.success ? "success" : "error",
+          text: res.message,
+        });
+      } else {
+        await handleSendEmailLink();
+      }
+    } finally {
+      setBrevoSendingCreds(false);
     }
-    window.location.href = shareLinks.mailtoUrl;
   }
 
   return (
@@ -666,10 +677,11 @@ export function ResetPasswordDialog({ user, onClose }: ResetPasswordDialogProps)
                 <ExternalLink size={11} />
               </button>
 
-              {/* 2. Send via Email */}
+              {/* 2. Send via Brevo Email API */}
               <button
                 type="button"
-                onClick={handleOpenMailClient}
+                onClick={() => void handleSendViaBrevoEmail()}
+                disabled={brevoSendingCreds || emailLinkSending}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -682,13 +694,19 @@ export function ResetPasswordDialog({ user, onClose }: ResetPasswordDialogProps)
                   color: "#ffffff",
                   fontSize: "0.8rem",
                   fontWeight: 600,
-                  cursor: "pointer",
+                  cursor: brevoSendingCreds || emailLinkSending ? "not-allowed" : "pointer",
+                  opacity: brevoSendingCreds || emailLinkSending ? 0.7 : 1,
                 }}
-                title={`Email credentials to ${user.email}`}
+                title={`Send directly via Brevo Email API to ${user.email}`}
               >
                 <Mail size={14} />
-                <span>Send to Email</span>
-                <ExternalLink size={11} />
+                <span>
+                  {brevoSendingCreds
+                    ? "Sending via Brevo..."
+                    : activeTab === "temp"
+                    ? "Email via Brevo API"
+                    : "Resend via Brevo"}
+                </span>
               </button>
 
               {/* 3. Send via Phone SMS */}

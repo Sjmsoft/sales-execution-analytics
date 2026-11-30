@@ -1489,6 +1489,192 @@ export async function sendPasswordResetEmail(email: string): Promise<{ success: 
 }
 
 /**
+ * Sends an automated Login Security Notification email via Brevo API (Edge Function + IP-block browser relay fallback).
+ * Runs silently in the background without blocking login.
+ */
+export async function sendLoginNotificationEmail(params: {
+  email: string;
+  staffName?: string;
+  loginMethod?: string;
+}): Promise<{ success: boolean; message: string }> {
+  try {
+    const cleanEmail = (params.email || "").trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { success: false, message: "Invalid email." };
+    }
+
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const browser = /Edg\//i.test(ua)
+      ? "Microsoft Edge"
+      : /Chrome\//i.test(ua)
+      ? "Google Chrome"
+      : /Safari\//i.test(ua) && !/Chrome/i.test(ua)
+      ? "Apple Safari"
+      : /Firefox\//i.test(ua)
+      ? "Mozilla Firefox"
+      : "Web Browser";
+    const os = /Windows/i.test(ua)
+      ? "Windows"
+      : /Android/i.test(ua)
+      ? "Android"
+      : /iPhone|iPad|iOS/i.test(ua)
+      ? "iOS"
+      : /Mac OS X/i.test(ua)
+      ? "macOS"
+      : "Desktop/Mobile";
+
+    const loginTime = new Date().toLocaleString("en-NG", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    const portalUrl =
+      typeof window !== "undefined" ? window.location.origin : "https://penedgelimited.com";
+
+    const { data: fnData, error: fnErr } = await supabase.functions.invoke(
+      "send-sales-invoice",
+      {
+        body: {
+          action: "login_notification",
+          email: cleanEmail,
+          staffName: params.staffName || cleanEmail.split("@")[0],
+          loginMethod: params.loginMethod || "Email & Password",
+          deviceInfo: `${browser} on ${os}`,
+          loginTime,
+          portalUrl,
+        },
+      }
+    );
+
+    const typedFn = (fnData || {}) as {
+      success?: boolean;
+      message?: string;
+      error?: string;
+      clientRelay?: {
+        apiKey: string;
+        payload: Record<string, unknown>;
+      };
+    };
+
+    if (!fnErr && typedFn.success === true) {
+      return {
+        success: true,
+        message: typedFn.message || `Login notification sent to ${cleanEmail}.`,
+      };
+    }
+
+    // Fallback: if Brevo Authorised IPs blocked the Edge Function cloud IPv6, relay from browser
+    if (!fnErr && typedFn.clientRelay?.apiKey && typedFn.clientRelay?.payload) {
+      const relayRes = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": typedFn.clientRelay.apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(typedFn.clientRelay.payload),
+      });
+      if (relayRes.ok) {
+        return {
+          success: true,
+          message: `Login notification sent via Brevo to ${cleanEmail}.`,
+        };
+      }
+    }
+
+    return {
+      success: false,
+      message: typedFn.error || fnErr?.message || "Could not dispatch login notification email.",
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: err?.message || "Login notification dispatch skipped.",
+    };
+  }
+}
+
+/**
+ * Dispatches temporary password credentials directly to a user's email inbox via the Brevo API
+ * (without requiring the Admin's desktop mailto client).
+ */
+export async function sendTemporaryPasswordViaBrevo(params: {
+  email: string;
+  staffName: string;
+  tempPassword: string;
+  mustChangeOnLogin?: boolean;
+}): Promise<{ success: boolean; message: string }> {
+  try {
+    const cleanEmail = (params.email || "").trim().toLowerCase();
+    const portalUrl =
+      typeof window !== "undefined" ? window.location.origin : "https://penedgelimited.com";
+
+    const { data: fnData, error: fnErr } = await supabase.functions.invoke(
+      "send-sales-invoice",
+      {
+        body: {
+          action: "password_credentials",
+          email: cleanEmail,
+          staffName: params.staffName,
+          tempPassword: params.tempPassword,
+          mustChangeOnLogin: params.mustChangeOnLogin !== false,
+          portalUrl,
+        },
+      }
+    );
+
+    const typedFn = (fnData || {}) as {
+      success?: boolean;
+      message?: string;
+      error?: string;
+      clientRelay?: {
+        apiKey: string;
+        payload: Record<string, unknown>;
+      };
+    };
+
+    if (!fnErr && typedFn.success === true) {
+      return {
+        success: true,
+        message:
+          typedFn.message ||
+          `Temporary password credentials emailed directly via Brevo to ${cleanEmail}.`,
+      };
+    }
+
+    if (!fnErr && typedFn.clientRelay?.apiKey && typedFn.clientRelay?.payload) {
+      const relayRes = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": typedFn.clientRelay.apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(typedFn.clientRelay.payload),
+      });
+      if (relayRes.ok) {
+        return {
+          success: true,
+          message: `Temporary password credentials emailed directly via Brevo to ${cleanEmail}.`,
+        };
+      }
+    }
+
+    return {
+      success: false,
+      message:
+        typedFn.error ||
+        fnErr?.message ||
+        "Could not send credentials via Brevo API. Check Settings → Brevo Email.",
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: err?.message || "Failed to send credentials via Brevo API.",
+    };
+  }
+}
+
+/**
  * Fetches the System Administrator's WhatsApp phone number safely via SECURITY DEFINER RPC.
  */
 export async function getAdminSupportWhatsAppPhone(): Promise<string> {
