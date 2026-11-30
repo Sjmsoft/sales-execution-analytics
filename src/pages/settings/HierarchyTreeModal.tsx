@@ -64,7 +64,7 @@ export function HierarchyTreeModal({
               </h3>
             </div>
             <p>
-              Visual tree showing National Sales leadership, Regional Managers, Sales Executives, and Field Reps
+              Visual tree showing National Sales leadership, Regional Managers, Trade Managers, and Field Reps
             </p>
           </div>
           <button

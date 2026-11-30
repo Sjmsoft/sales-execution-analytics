@@ -510,12 +510,12 @@ export function EditUserDialog({
 
                 {roleKey === "brand_ambassador" && (
                   <p className="user-field-hint" style={{ color: "#9d174d", fontWeight: 600, marginTop: 4 }}>
-                    Brand Ambassador (BA) must report to a Sales Executive (SE) or Regional Sales Manager (RSM) in their region.
+                    Brand Ambassador (BA) must report to a Trade Manager (TM) or Regional Sales Manager (RSM) in their region.
                   </p>
                 )}
                 {roleKey === "sales_executive" && (
                   <p className="user-field-hint" style={{ marginTop: 4 }}>
-                    Sales Executive (SE) reports to a Regional Sales Manager (RSM) or the National Sales Manager (NSM).
+                    Trade Manager (TM) reports to a Regional Sales Manager (RSM) or the National Sales Manager (NSM).
                   </p>
                 )}
                 {roleKey === "regional_sales_manager" && (

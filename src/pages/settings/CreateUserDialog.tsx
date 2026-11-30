@@ -165,12 +165,12 @@ export function CreateUserDialog({
     // Role-specific check
     if (roleKey === "brand_ambassador") {
       if (!reportsToId) {
-        setErrorMsg("Brand Ambassador must be assigned to a Sales Executive (SE) or Regional Sales Manager (RSM) before creating.");
+        setErrorMsg("Brand Ambassador must be assigned to a Trade Manager (TM) or Regional Sales Manager (RSM) before creating.");
         return;
       }
       const manager = allUsers.find((u) => u.id === reportsToId);
       if (!manager || (manager.role_key !== "sales_executive" && manager.role_key !== "regional_sales_manager")) {
-        setErrorMsg("Selected manager must be a Sales Executive or Regional Sales Manager.");
+        setErrorMsg("Selected manager must be a Trade Manager or Regional Sales Manager.");
         return;
       }
     }
@@ -382,16 +382,16 @@ export function CreateUserDialog({
             </div>
             <p>
               {roleKey === "brand_ambassador"
-                ? "This role must connect to a Regional Sales Manager or Sales Executive before the user can be created."
+                ? "This role must connect to a Regional Sales Manager or Trade Manager before the user can be created."
                 : roleKey === "vsr"
-                ? "Van Sales Reps must be assigned to a Sales Executive or Regional Sales Manager in their region."
-                : roleKey === "sales_executive"
-                ? "Sales Executives report to a Regional Sales Manager (RSM) or National Sales Manager (NSM)."
-                : roleKey === "regional_sales_manager"
-                ? "Regional Sales Managers report directly to the National Sales Manager (NSM)."
-                : roleKey === "administrator"
-                ? "Administrator sits outside the sales hierarchy and requires no reporting manager."
-                : "Corporate oversight role. Reports to Administrator."}
+                  ? "Van Sales Reps must be assigned to a Trade Manager or Regional Sales Manager in their region."
+                  : roleKey === "sales_executive"
+                    ? "Trade Managers report to a Regional Sales Manager (RSM) or National Sales Manager (NSM)."
+                    : roleKey === "regional_sales_manager"
+                      ? "Regional Sales Managers report directly to the National Sales Manager (NSM)."
+                      : roleKey === "administrator"
+                        ? "Administrator sits outside the sales hierarchy and requires no reporting manager."
+                        : "Corporate oversight role. Reports to Administrator."}
             </p>
             {reportingChain.length > 1 && (
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "8px" }}>

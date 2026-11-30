@@ -633,7 +633,7 @@ export default function Notifications() {
                     <option value="all">All Staff Roles</option>
                     <option value="brand_ambassador">Brand Ambassadors (BAs)</option>
                     <option value="vsr">Van Sales Reps (VSRs)</option>
-                    <option value="sales_executive">Sales Executives (SEs)</option>
+                    <option value="sales_executive">Trade Managers (TMs)</option>
                     <option value="regional_sales_manager">Regional Sales Managers (RSMs)</option>
                     <option value="national_sales_manager">National Sales Managers (NSMs)</option>
                     <option value="hr">Human Resources (HR)</option>

@@ -277,7 +277,11 @@ export async function fetchTeamActivityData(
       type: "sale",
       staffName: s.staff || "Field Rep",
       staffId: s.staff_id || undefined,
-      staffRole: s.staff_role ? s.staff_role.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "Sales Executive",
+      staffRole: s.staff_role
+        ? s.staff_role.toLowerCase() === "sales_executive"
+          ? "Trade Manager"
+          : s.staff_role.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+        : "Trade Manager",
       staffRegion: s.staff_region || s.outlet_region || "National",
       description: `Recorded sale of ${qty} ${unit.toLowerCase()}`,
       subDescription: `${s.drink_type || "Product order"} • ${formatCurrencyNaira(amt)}`,

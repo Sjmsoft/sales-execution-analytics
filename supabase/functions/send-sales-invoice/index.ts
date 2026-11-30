@@ -149,9 +149,11 @@ Deno.serve(async (req: Request) => {
         );
       }
 
+      const rawRedirect = (payload.redirectTo || "").trim();
       const redirectUrl =
-        (payload.redirectTo || "").trim() ||
-        "https://penedgelimited.com/login?reset=recovery";
+        rawRedirect && !/localhost|127\.0\.0\.1/i.test(rawRedirect)
+          ? rawRedirect
+          : "https://sales-execution-analytics.vercel.app/login?reset=recovery";
 
       const linkRes = await fetch(
         `${supabaseUrl}/auth/v1/admin/generate_link`,
@@ -313,8 +315,13 @@ Deno.serve(async (req: Request) => {
           timeZone: "Africa/Lagos",
         })
       ).trim();
-      const portalUrl = (payload.portalUrl || "https://penedgelimited.com").trim();
-      const securityUrl = `${portalUrl.replace(/\/+$/, "")}/settings?tab=security`;
+      const rawPortalUrl = (payload.portalUrl || "").trim();
+      const portalUrl =
+        rawPortalUrl && !/localhost|127\.0\.0\.1/i.test(rawPortalUrl)
+          ? rawPortalUrl.replace(/\/+$/, "")
+          : "https://sales-execution-analytics.vercel.app";
+      const loginUrl = `${portalUrl}/login`;
+      const securityUrl = `${portalUrl}/settings?tab=security`;
 
       const loginHtml = `<!DOCTYPE html>
 <html>
@@ -339,8 +346,11 @@ Deno.serve(async (req: Request) => {
         If this was you, no action is needed. If you do not recognize this sign-in, please change your password immediately:
       </p>
       <div style="margin:20px 0;">
-        <a href="${securityUrl}" style="display:inline-block;padding:11px 22px;background:#075544;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13.5px;font-weight:700;">
-          Review Account Security
+        <a href="${loginUrl}" style="display:inline-block;padding:11px 22px;background:#075544;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13.5px;font-weight:700;">
+          Open Pen Edge Portal
+        </a>
+        <a href="${securityUrl}" style="display:inline-block;margin-left:10px;padding:11px 18px;background:#f1f5f9;color:#0f172a;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;border:1px solid #cbd5e1;">
+          Account Security
         </a>
       </div>
     </div>
@@ -361,6 +371,7 @@ Deno.serve(async (req: Request) => {
         `Sign-In Method: ${loginMethod}`,
         `Device / Browser: ${deviceInfo}`,
         "",
+        `Portal Login: ${loginUrl}`,
         `If this wasn't you, secure your account immediately at: ${securityUrl}`,
       ].join("\n");
 
@@ -432,7 +443,11 @@ Deno.serve(async (req: Request) => {
       ).trim();
 
       const displayName = (payload.staffName || targetEmail.split("@")[0]).trim();
-      const portalUrl = (payload.portalUrl || "https://penedgelimited.com").trim().replace(/\/+$/, "");
+      const rawPortalUrl = (payload.portalUrl || "").trim();
+      const portalUrl =
+        rawPortalUrl && !/localhost|127\.0\.0\.1/i.test(rawPortalUrl)
+          ? rawPortalUrl.replace(/\/+$/, "")
+          : "https://sales-execution-analytics.vercel.app";
       const loginUrl = `${portalUrl}/login`;
       const securityUrl = `${portalUrl}/settings?tab=security`;
       const mustChange = payload.mustChangeOnLogin !== false;

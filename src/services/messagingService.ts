@@ -177,7 +177,7 @@ export const COMM_ROLE_CATALOG: CommRoleMeta[] = [
   { key: "hr", name: "Human Resources (HR)", shortName: "HR", tier: "national", color: "#047857", bg: "#d1fae5" },
   { key: "national_sales_manager", name: "National Sales Manager", shortName: "NSM", tier: "national", color: "#0369a1", bg: "#e0f2fe" },
   { key: "regional_sales_manager", name: "Regional Sales Manager", shortName: "RSM", tier: "regional", color: "#b45309", bg: "#fef3c7" },
-  { key: "sales_executive", name: "Sales Executive", shortName: "SE", tier: "regional", color: "#4338ca", bg: "#e0e7ff" },
+  { key: "sales_executive", name: "Trade Manager", shortName: "TM", tier: "regional", color: "#4338ca", bg: "#e0e7ff" },
   { key: "brand_ambassador", name: "Brand Ambassador", shortName: "BA", tier: "field", color: "#059669", bg: "#ecfdf5" },
   { key: "vsr", name: "Van Sales Rep", shortName: "VSR", tier: "field", color: "#c2410c", bg: "#ffedd5" },
 ];
@@ -301,8 +301,8 @@ export const DEFAULT_ROLE_COMM_PERMISSIONS: Record<string, RoleCommunicationPerm
   },
   sales_executive: {
     roleKey: "sales_executive",
-    roleName: "Sales Executive",
-    shortName: "SE",
+    roleName: "Trade Manager",
+    shortName: "TM",
     canInitiateVoiceCalls: true,
     canInitiateVideoCalls: true,
     canReceiveCalls: true,
@@ -603,7 +603,7 @@ export function normalizeCommRoleKey(rawRole?: string | null): string {
   if (clean === "rsm" || clean === "regional_sales_manager" || clean === "a0000000-0000-4000-8000-000000000005") {
     return "regional_sales_manager";
   }
-  if (clean === "se" || clean === "sales_executive" || clean === "a0000000-0000-4000-8000-000000000004") {
+  if (clean === "se" || clean === "tm" || clean === "trade_manager" || clean === "sales_executive" || clean === "a0000000-0000-4000-8000-000000000004") {
     return "sales_executive";
   }
   if (clean === "ba" || clean === "brand_ambassador" || clean === "a0000000-0000-4000-8000-000000000006") {
@@ -1567,7 +1567,7 @@ export function formatRoleName(roleKey: string): string {
     case "regional_sales_manager":
       return "Regional Sales Manager";
     case "sales_executive":
-      return "Sales Executive";
+      return "Trade Manager";
     case "brand_ambassador":
       return "Brand Ambassador";
     case "vsr":

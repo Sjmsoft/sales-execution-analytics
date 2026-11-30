@@ -942,7 +942,7 @@ export default function Messages() {
               <option value="all">All Roles</option>
               <option value="brand_ambassador">Brand Ambassadors (BAs)</option>
               <option value="vsr">Van Sales Reps (VSRs)</option>
-              <option value="sales_executive">Sales Executives (SEs)</option>
+              <option value="sales_executive">Trade Managers (TMs)</option>
               <option value="regional_sales_manager">Regional Managers (RSMs)</option>
             </select>
           </div>
@@ -1902,7 +1902,7 @@ export default function Messages() {
                     <option value="all">All Staff &amp; Roles</option>
                     <option value="brand_ambassador">Brand Ambassadors (BAs)</option>
                     <option value="vsr">Van Sales Reps (VSRs)</option>
-                    <option value="sales_executive">Sales Executives (SEs)</option>
+                    <option value="sales_executive">Trade Managers (TMs)</option>
                     <option value="regional_sales_manager">Regional Managers (RSMs)</option>
                   </select>
                 </div>

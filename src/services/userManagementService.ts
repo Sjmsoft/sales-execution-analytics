@@ -166,7 +166,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     badgeText: "#991b1b",
     permissions: ["full_access", "manage_users", "manage_roles", "view_all_data", "system_settings"],
     allowed_pages: ["dashboard", "sales", "outlets", "targets", "visits", "reports", "settings", "users", "roles"],
-    allowed_reporting_roles: ["Human Resources", "National Sales Manager", "Regional Sales Manager", "Sales Executive", "Brand Ambassador", "Van Sales Rep"],
+    allowed_reporting_roles: ["Human Resources", "National Sales Manager", "Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
   },
   {
     id: "a0000000-0000-4000-8000-000000000002",
@@ -185,7 +185,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     badgeText: "#047857",
     permissions: ["view_all_activities", "view_all_staff", "view_attendance", "view_reports", "audit_logs"],
     allowed_pages: ["dashboard", "sales", "visits", "reports", "users"],
-    allowed_reporting_roles: ["National Sales Manager", "Regional Sales Manager", "Sales Executive", "Brand Ambassador", "Van Sales Rep"],
+    allowed_reporting_roles: ["National Sales Manager", "Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
   },
   {
     id: "a0000000-0000-4000-8000-000000000003",
@@ -204,20 +204,20 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     badgeText: "#065f46",
     permissions: ["view_national_sales", "assign_targets", "manage_regions", "view_all_activities", "view_reports"],
     allowed_pages: ["dashboard", "sales", "outlets", "targets", "visits", "reports"],
-    allowed_reporting_roles: ["Regional Sales Manager", "Sales Executive", "Brand Ambassador", "Van Sales Rep"],
+    allowed_reporting_roles: ["Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
   },
   {
     id: "a0000000-0000-4000-8000-000000000004",
     key: "sales_executive",
-    name: "Sales Executive",
-    shortName: "SE",
+    name: "Trade Manager",
+    shortName: "TM",
     hierarchy_level: 3,
     can_manage_staff: true,
     can_assign_targets: true,
     can_view_all_sales: false,
     is_system_default: true,
     is_active: true,
-    description: "Manages outlet relationships and executes sales operations.",
+    description: "Manages outlet relationships and executes trade sales operations.",
     color: "#6b7280",
     badgeBg: "#f3f4f6",
     badgeText: "#374151",
@@ -242,7 +242,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     badgeText: "#b45309",
     permissions: ["view_regional_sales", "assign_regional_targets", "manage_regional_staff", "view_reports"],
     allowed_pages: ["dashboard", "sales", "outlets", "targets", "visits", "reports"],
-    allowed_reporting_roles: ["Sales Executive", "Brand Ambassador", "Van Sales Rep"],
+    allowed_reporting_roles: ["Trade Manager", "Brand Ambassador", "Van Sales Rep"],
   },
   {
     id: "a0000000-0000-4000-8000-000000000006",
@@ -422,17 +422,17 @@ export function validateUserHierarchy(
     };
   }
 
-  // 5. SE rules
+  // 5. Trade Manager (TM) rules
   if (user.role_key === "sales_executive") {
     if (!user.region || user.region === "National") {
-      issues.push("Sales Executive (SE) must oversee an assigned territory region.");
+      issues.push("Trade Manager (TM) must oversee an assigned territory region.");
     }
     if (!user.reports_to_id) {
-      issues.push("Sales Executive (SE) has no valid reporting path; must report to a Regional Sales Manager (RSM) or National Sales Manager (NSM).");
+      issues.push("Trade Manager (TM) has no valid reporting path; must report to a Regional Sales Manager (RSM) or National Sales Manager (NSM).");
     } else {
       const manager = allUsers.find((u) => u.id === user.reports_to_id);
       if (!manager || !["regional_sales_manager", "national_sales_manager", "administrator"].includes(manager.role_key)) {
-        issues.push("Sales Executive (SE) must report to a Regional Sales Manager (RSM) or NSM.");
+        issues.push("Trade Manager (TM) must report to a Regional Sales Manager (RSM) or NSM.");
       }
     }
     return {
@@ -444,13 +444,13 @@ export function validateUserHierarchy(
   // 6. Brand Ambassador (BA) rules - STRICT
   if (user.role_key === "brand_ambassador") {
     if (!user.reports_to_id) {
-      issues.push("Brand Ambassador (BA) must be assigned to a Sales Executive (SE) or Regional Sales Manager (RSM) in their region.");
+      issues.push("Brand Ambassador (BA) must be assigned to a Trade Manager (TM) or Regional Sales Manager (RSM) in their region.");
     } else {
       const manager = allUsers.find((u) => u.id === user.reports_to_id);
       if (!manager) {
         issues.push("Assigned reporting manager does not exist in the active user directory.");
       } else if (manager.role_key !== "sales_executive" && manager.role_key !== "regional_sales_manager") {
-        issues.push(`Brand Ambassador (BA) cannot report to a ${manager.role_key.replace(/_/g, " ")}; must report to a Sales Executive (SE) or Regional Sales Manager (RSM).`);
+        issues.push(`Brand Ambassador (BA) cannot report to a ${manager.role_key.replace(/_/g, " ")}; must report to a Trade Manager (TM) or Regional Sales Manager (RSM).`);
       } else {
         // Region match check
         const managerRegions = manager.assigned_regions?.length ? manager.assigned_regions : [manager.region];
@@ -470,13 +470,13 @@ export function validateUserHierarchy(
   // 7. Van Sales Rep (VSR) rules
   if (user.role_key === "vsr") {
     if (!user.reports_to_id) {
-      issues.push("Van Sales Rep (VSR) must report to a Sales Executive (SE) or Regional Sales Manager (RSM) in their assigned region.");
+      issues.push("Van Sales Rep (VSR) must report to a Trade Manager (TM) or Regional Sales Manager (RSM) in their assigned region.");
     } else {
       const manager = allUsers.find((u) => u.id === user.reports_to_id);
       if (!manager) {
         issues.push("Assigned manager does not exist in the active roster.");
       } else if (!["sales_executive", "regional_sales_manager", "national_sales_manager"].includes(manager.role_key)) {
-        issues.push("Van Sales Rep (VSR) must report to a Sales Executive or Regional Sales Manager.");
+        issues.push("Van Sales Rep (VSR) must report to a Trade Manager or Regional Sales Manager.");
       }
     }
     return {
@@ -886,6 +886,13 @@ export async function updateUserAccount(
       avatar_url: finalUser.avatar_url || null,
     };
 
+    // Proactively ensure the calling admin's session is linked in staff before updating
+    try {
+      await supabase.rpc("link_current_user_staff");
+    } catch {
+      // Ignore if RPC is not yet created
+    }
+
     const updateRes = await writeStaffRow("update", updatePayload, userId);
     droppedFields = updateRes.droppedFields;
 
@@ -895,20 +902,44 @@ export async function updateUserAccount(
     } else if (updateRes.data && updateRes.data.length > 0) {
       supabaseSynced = true;
     } else {
-      // 0 rows matched: either the row isn't in the DB yet, or RLS blocked the update.
-      const upsertRes = await writeStaffRow(
-        "upsert",
-        { ...updatePayload, created_at: finalUser.created_at || new Date().toISOString() },
-        userId
-      );
-      droppedFields = upsertRes.droppedFields;
-      if (!upsertRes.error && upsertRes.data && upsertRes.data.length > 0) {
-        supabaseSynced = true;
-      } else {
-        console.warn("Staff upsert fallback warning:", upsertRes.error);
-        supabaseErrorMsg = describeSupabaseError(
-          upsertRes.error ?? { code: "42501" }
+      // 0 rows matched: try SECURITY DEFINER admin RPC first, then fallback to upsert
+      try {
+        const { data: rpcData, error: rpcErr } = await supabase.rpc("admin_update_staff_account", {
+          p_id: userId,
+          p_name: finalUser.name,
+          p_email: finalUser.email,
+          p_phone: finalUser.phone || null,
+          p_region: finalUser.region || null,
+          p_team: packedTeam,
+          p_is_active: finalUser.is_active,
+          p_assigned_role: roleId,
+          p_role: ROLE_TO_LEGACY_NUM[finalUser.role_key] ?? 5,
+          p_reports_to: finalUser.reports_to_id || null,
+          p_assigned_regions: finalUser.assigned_regions ?? [],
+          p_avatar_url: finalUser.avatar_url || null,
+        });
+        if (!rpcErr && rpcData && (rpcData as any).success === true) {
+          supabaseSynced = true;
+        }
+      } catch {
+        // Fallback to upsert below
+      }
+
+      if (!supabaseSynced) {
+        const upsertRes = await writeStaffRow(
+          "upsert",
+          { ...updatePayload, created_at: finalUser.created_at || new Date().toISOString() },
+          userId
         );
+        droppedFields = upsertRes.droppedFields;
+        if (!upsertRes.error && upsertRes.data && upsertRes.data.length > 0) {
+          supabaseSynced = true;
+        } else {
+          console.warn("Staff upsert fallback warning:", upsertRes.error);
+          supabaseErrorMsg = describeSupabaseError(
+            upsertRes.error ?? { code: "42501" }
+          );
+        }
       }
     }
   } catch (err: any) {
@@ -1307,6 +1338,18 @@ export function formatWhatsAppPhone(phone: string | null | undefined): string {
   return cleanDigits;
 }
 
+const PUBLIC_PORTAL_ORIGIN = "https://sales-execution-analytics.vercel.app";
+
+function getPublicPortalOrigin(): string {
+  if (typeof window !== "undefined") {
+    const origin = window.location.origin;
+    if (origin && !/localhost|127\.0\.0\.1/i.test(origin)) {
+      return origin.replace(/\/+$/, "");
+    }
+  }
+  return PUBLIC_PORTAL_ORIGIN;
+}
+
 /**
  * Builds pre-formatted multi-channel share links (WhatsApp, SMS, Email mailto, and plain text)
  * so an Administrator can send a reset password or reset link to the user's Email, Phone, or WhatsApp.
@@ -1319,7 +1362,7 @@ export function buildPasswordResetShareLinks(params: {
   mode: "temp_password" | "reset_link";
   mustChangeOnLogin?: boolean;
 }) {
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://penedge.app";
+  const origin = getPublicPortalOrigin();
   const loginUrl = `${origin}/login`;
   const securitySettingsUrl = `${origin}/settings?tab=security`;
   const cleanPhone = formatWhatsAppPhone(params.phone);
@@ -1389,7 +1432,7 @@ export function buildPasswordResetShareLinks(params: {
 export async function sendPasswordResetEmail(email: string): Promise<{ success: boolean; message: string }> {
   try {
     const cleanEmail = email.trim().toLowerCase();
-    const redirectTo = `${window.location.origin}/login?reset=recovery`;
+    const redirectTo = `${getPublicPortalOrigin()}/login?reset=recovery`;
 
     // 1. Primary: Dispatch branded reset link via Brevo Edge Function (no 3-email/hr limit)
     try {
@@ -1527,8 +1570,7 @@ export async function sendLoginNotificationEmail(params: {
       dateStyle: "medium",
       timeStyle: "short",
     });
-    const portalUrl =
-      typeof window !== "undefined" ? window.location.origin : "https://penedgelimited.com";
+    const portalUrl = getPublicPortalOrigin();
 
     const { data: fnData, error: fnErr } = await supabase.functions.invoke(
       "send-sales-invoice",
@@ -1605,8 +1647,7 @@ export async function sendTemporaryPasswordViaBrevo(params: {
 }): Promise<{ success: boolean; message: string }> {
   try {
     const cleanEmail = (params.email || "").trim().toLowerCase();
-    const portalUrl =
-      typeof window !== "undefined" ? window.location.origin : "https://penedgelimited.com";
+    const portalUrl = getPublicPortalOrigin();
 
     const { data: fnData, error: fnErr } = await supabase.functions.invoke(
       "send-sales-invoice",

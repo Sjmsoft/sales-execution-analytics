@@ -685,7 +685,8 @@ export default function Targets() {
         ? "brand_ambassador"
         : pushRecipientRole.toLowerCase().includes("vsr") || pushRecipientRole.toLowerCase().includes("van")
         ? "vsr"
-        : pushRecipientRole.toLowerCase().includes("executive")
+        : pushRecipientRole.toLowerCase().includes("executive") ||
+          pushRecipientRole.toLowerCase().includes("trade")
         ? "sales_executive"
         : pushRecipientRole.toLowerCase().includes("regional")
         ? "regional_sales_manager"
@@ -1756,7 +1757,7 @@ export default function Targets() {
                     onChange={(e) => setPushRecipientRole(e.target.value)}
                   >
                     <option value="Brand Ambassador">Brand Ambassadors (BA)</option>
-                    <option value="Sales Executive">Sales Executives (SE)</option>
+                    <option value="Trade Manager">Trade Managers (TM)</option>
                     <option value="Regional Sales Manager">Regional Sales Managers (RSM)</option>
                     <option value="VSR">Van Sales Representatives (VSR)</option>
                     <option value="All">All Field Staff</option>
