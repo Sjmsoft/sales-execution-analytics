@@ -2,6 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Mail, Pencil, Plus, Printer, Trash2, X } from "lucide-react";
 import type { Sale } from "../../services/salesService";
+import {
+  formatCompanyAddressLines,
+  getCachedCompanyDetails,
+  loadCompanyDetails,
+  subscribeCompanyDetails,
+  type CompanyDetails,
+} from "../../services/companyDetailsService";
 import penEdgeLogo from "../../assets/pen-edge-logo.png";
 
 export type InvoiceOutletInfo = {
@@ -408,11 +415,12 @@ const INVOICE_SCOPED_CSS = `
   .pe-footer-navy-bar {
     background: #2e2a7b !important;
     color: #ffffff !important;
-    padding: 14px 24px;
+    padding: 14px 20px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
-    gap: 28px;
+    gap: 10px 22px;
     flex-wrap: wrap;
     font-size: 0.83rem;
   }
@@ -621,6 +629,28 @@ export function PenEdgeInvoiceModal({
   onEmailSale,
 }: PenEdgeInvoiceModalProps) {
   const printSheetRef = useRef<HTMLDivElement>(null);
+  const [companyDetails, setCompanyDetails] = useState<CompanyDetails>(() =>
+    getCachedCompanyDetails()
+  );
+
+  useEffect(() => {
+    let active = true;
+    void loadCompanyDetails().then((details) => {
+      if (active) setCompanyDetails(details);
+    });
+    const unsub = subscribeCompanyDetails((details) => {
+      if (active) setCompanyDetails(details);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const companyAddressLines = useMemo(
+    () => formatCompanyAddressLines(companyDetails.address),
+    [companyDetails.address]
+  );
 
   // Prevent background page scroll while modal is open
   useEffect(() => {
@@ -934,14 +964,17 @@ export function PenEdgeInvoiceModal({
               <div className="pe-brand-block">
                 <img
                   src={penEdgeLogo}
-                  alt="Pen Edge Limited"
+                  alt={companyDetails.companyName}
                   className="pe-logo-img"
                 />
 
                 <div className="pe-hq-address">
-                  <div>2a Kudirat Abiola way,</div>
-                  <div>Alausa Ikeja,</div>
-                  <div>Lagos Nigeria</div>
+                  {companyAddressLines.map((line, i) => (
+                    <div key={i}>{line}</div>
+                  ))}
+                  {companyDetails.email && (
+                    <div style={{ marginTop: 2, fontWeight: 500 }}>{companyDetails.email}</div>
+                  )}
                 </div>
               </div>
 
@@ -1213,8 +1246,28 @@ export function PenEdgeInvoiceModal({
                   <path d="M14.05 2a9 9 0 0 1 8 7.94" />
                   <path d="M14.05 6A5 5 0 0 1 18 10" />
                 </svg>
-                <span>234-707-1739697</span>
+                <span>{companyDetails.phone}</span>
               </div>
+
+              {companyDetails.email && (
+                <div className="pe-footer-contact-item">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ flexShrink: 0 }}
+                  >
+                    <rect width="20" height="16" x="2" y="4" rx="2" />
+                    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                  </svg>
+                  <span>{companyDetails.email}</span>
+                </div>
+              )}
 
               <div className="pe-footer-contact-item">
                 <svg
@@ -1231,7 +1284,7 @@ export function PenEdgeInvoiceModal({
                   <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
                   <circle cx="12" cy="10" r="3" />
                 </svg>
-                <span>12a Kudirat Abiola way, Alausa Ikeja, Lagos Nigeria</span>
+                <span>{companyDetails.address}</span>
               </div>
             </div>
           </div>

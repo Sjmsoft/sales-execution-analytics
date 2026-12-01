@@ -1,4 +1,8 @@
 import { supabase } from "../lib/supabase";
+import {
+  formatCompanyAddressLines,
+  getCachedCompanyDetails,
+} from "./companyDetailsService";
 import type { Sale } from "./salesService";
 import type { InvoiceOutletInfo } from "../pages/sales/PenEdgeInvoiceModal";
 import { generateInvoiceReceiptPdf } from "../utils/invoicePdfGenerator";
@@ -854,12 +858,17 @@ export function buildInvoiceEmailHtml(
          </div>`
       : "";
 
+  const company = getCachedCompanyDetails();
+  const companyAddressHtml = formatCompanyAddressLines(company.address)
+    .map((line) => `<div>${escapeHtml(line)}</div>`)
+    .join("\n            ");
+
   return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Invoice #${escapeHtml(invoice.invoiceNumber)} - Pen Edge Limited</title>
+  <title>Invoice #${escapeHtml(invoice.invoiceNumber)} - ${escapeHtml(company.companyName)}</title>
 </head>
 <body style="margin:0;padding:24px 12px;background-color:#f1f5f9;font-family:'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
   <div style="max-width:680px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 6px 24px rgba(15,23,42,0.06);">
@@ -867,13 +876,13 @@ export function buildInvoiceEmailHtml(
       <table width="100%" cellpadding="0" cellspacing="0" border="0">
         <tr>
           <td style="vertical-align:top;">
-            <div style="font-size:21px;font-weight:800;letter-spacing:0.04em;color:#ffffff;">PEN EDGE LIMITED</div>
+            <div style="font-size:21px;font-weight:800;letter-spacing:0.04em;color:#ffffff;">${escapeHtml(company.companyName.toUpperCase())}</div>
             <div style="font-size:12.5px;color:#cbd5e1;margin-top:4px;">Commercial Sales Invoice</div>
           </td>
           <td style="vertical-align:top;text-align:right;font-size:12.5px;line-height:1.45;color:#e2e8f0;">
-            <div>2a Kudirat Abiola way,</div>
-            <div>Alausa Ikeja, Lagos Nigeria</div>
-            <div>Tel: +234-707-1739697</div>
+            ${companyAddressHtml}
+            <div>Tel: ${escapeHtml(company.phone)}</div>
+            <div>Email: ${escapeHtml(company.email)}</div>
           </td>
         </tr>
       </table>
@@ -966,7 +975,7 @@ export function buildInvoiceEmailHtml(
     </div>
 
     <div style="background:#0b2559;padding:14px 32px;color:#cbd5e1;font-size:12px;text-align:center;">
-      Pen Edge Limited • 12a Kudirat Abiola way, Alausa Ikeja, Lagos Nigeria • 234-707-1739697
+      ${escapeHtml(company.companyName)} • ${escapeHtml(company.address)} • ${escapeHtml(company.phone)} • ${escapeHtml(company.email)}
     </div>
   </div>
 </body>
@@ -977,9 +986,10 @@ export function buildInvoiceEmailPlainText(
   invoice: CompiledSalesInvoice,
   customNote?: string
 ): string {
+  const company = getCachedCompanyDetails();
   const lines: string[] = [
-    "PEN EDGE LIMITED — COMMERCIAL SALES INVOICE",
-    "2a Kudirat Abiola way, Alausa Ikeja, Lagos Nigeria | Tel: 234-707-1739697",
+    `${company.companyName.toUpperCase()} — COMMERCIAL SALES INVOICE`,
+    `${company.address} | Tel: ${company.phone} | Email: ${company.email}`,
     "--------------------------------------------------------------------",
   ];
   if (customNote && customNote.trim()) {

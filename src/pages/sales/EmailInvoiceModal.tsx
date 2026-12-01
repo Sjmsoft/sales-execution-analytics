@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { Sale } from "../../services/salesService";
 import type { InvoiceOutletInfo } from "./PenEdgeInvoiceModal";
+import { getCachedCompanyDetails } from "../../services/companyDetailsService";
 import {
   buildInvoiceEmailPlainText,
   buildMailtoInvoiceUrl,
@@ -74,15 +75,16 @@ export function EmailInvoiceModal({
 
   const [toEmail, setToEmail] = useState(() => invoice.recipientEmailHint || "");
   const [ccEmail, setCcEmail] = useState("");
+  const companyDetails = getCachedCompanyDetails();
   const [subject, setSubject] = useState(
     () =>
-      `Sales Invoice #${invoice.invoiceNumber} — Pen Edge Limited (${invoice.outletName})`
+      `Sales Invoice #${invoice.invoiceNumber} — ${companyDetails.companyName} (${invoice.outletName})`
   );
   const [customNote, setCustomNote] = useState(
     () =>
       `Dear ${
         matchedOutlet?.contact_person_name?.trim() || invoice.outletName
-      },\nThank you for your patronage. Please find attached your official commercial sales invoice and receipt from Pen Edge Limited.`
+      },\nThank you for your patronage. Please find attached your official commercial sales invoice and receipt from ${companyDetails.companyName}.`
   );
 
   const [sending, setSending] = useState(false);

@@ -73,6 +73,7 @@ import { VisitOutcomesSection } from "./settings/VisitOutcomesSection";
 import { GeofencingSection } from "./settings/GeofencingSection";
 import { CommunicationsSection } from "./settings/CommunicationsSection";
 import { BrevoEmailSection } from "./settings/BrevoEmailSection";
+import { CompanyDetailsSection } from "./settings/CompanyDetailsSection";
 import { SettingsSkeleton } from "../components/ui/Skeleton";
 import {
   getNotifications,
@@ -104,7 +105,8 @@ type TabId =
   | "visitOutcomes"
   | "geofencing"
   | "communications"
-  | "brevoEmail";
+  | "brevoEmail"
+  | "companyDetails";
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 
@@ -151,6 +153,7 @@ const TAB_LABELS: Record<TabId, string> = {
   brevoEmail: "Brevo Email (Invoices)",
   users: "User Management",
   roles: "Role Management",
+  companyDetails: "Company Details",
 };
 
 function SubnavButton({
@@ -994,6 +997,7 @@ export default function Settings() {
               )}
               {(!collapsedGroups.admin || menuSidebarCollapsed) && (
                 <div className="settings-sidebar-group-items">
+                  <SubnavButton id="companyDetails" icon={Building2} label="Company Details" active={activeTab === "companyDetails"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
                   <SubnavButton id="users" icon={Users} label="User Management" active={activeTab === "users"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
                   <SubnavButton id="roles" icon={ShieldCheck} label="Role Management" active={activeTab === "roles"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
                 </div>
@@ -1002,7 +1006,7 @@ export default function Settings() {
           )}
         </aside>
 
-        <main className={`settings-content ${activeTab === "users" || activeTab === "drinksAndProducts" || activeTab === "roles" || activeTab === "regions" || activeTab === "outletTypes" || activeTab === "paymentMethods" || activeTab === "visitOutcomes" || activeTab === "geofencing" || activeTab === "communications" || activeTab === "brevoEmail" ? "settings-content--bare" : ""}`}>
+        <main className={`settings-content ${activeTab === "companyDetails" || activeTab === "users" || activeTab === "drinksAndProducts" || activeTab === "roles" || activeTab === "regions" || activeTab === "outletTypes" || activeTab === "paymentMethods" || activeTab === "visitOutcomes" || activeTab === "geofencing" || activeTab === "communications" || activeTab === "brevoEmail" ? "settings-content--bare" : ""}`}>
           {/* ── Profile ── */}
           {activeTab === "profile" && (
             <div className="settings-section-content">
@@ -2445,6 +2449,13 @@ export default function Settings() {
           {activeTab === "roles" && isAdmin && (
             <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
               <RoleManagementSection />
+            </div>
+          )}
+
+          {/* ── Company Details (Admin only) ── */}
+          {activeTab === "companyDetails" && isAdmin && (
+            <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
+              <CompanyDetailsSection />
             </div>
           )}
 

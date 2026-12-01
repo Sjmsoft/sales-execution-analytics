@@ -3,6 +3,7 @@ import { useAuth } from "../../context/AuthContext";
 import { loadUserAccounts, type UserAccount } from "../../services/userManagementService";
 import { getVisits, isUserAdminOrHR, type VisitRecord } from "../../services/visitsService";
 import { formatRoleName } from "../../services/messagingService";
+import { getCachedCompanyDetails } from "../../services/companyDetailsService";
 import { SearchableSelect } from "../ui/SearchableSelect";
 import LogoLoader from "../brand/LogoLoader";
 import { useMinimumLoading } from "../../hooks/useMinimumLoading";
@@ -888,7 +889,7 @@ export function AttendanceComplianceReport() {
       <p>${escapeHtml(filterSummaryText)}</p>
     </div>
     <div class="meta">
-      <div><strong>Pen Edge Beverages</strong> • HR, Admin &amp; NSM Confidential</div>
+      <div><strong>${escapeHtml(getCachedCompanyDetails().companyName)}</strong> • HR, Admin &amp; NSM Confidential</div>
       <div>Generated: ${escapeHtml(generatedAt)}</div>
     </div>
   </div>
