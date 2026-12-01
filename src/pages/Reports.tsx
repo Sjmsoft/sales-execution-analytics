@@ -4,16 +4,20 @@ import { getSales, type Sale } from "../services/salesService";
 import { getUserScope, filterSalesByScope } from "../services/dataScopeService";
 import { formatRoleName } from "../services/messagingService";
 import { formatCompactCurrency } from "../services/teamActivityService";
+import { isUserAdminOrHR } from "../services/visitsService";
 import { SearchableSelect } from "../components/ui/SearchableSelect";
+import { AttendanceComplianceReport } from "../components/reports/AttendanceComplianceReport";
 import {
   Activity,
   AlertCircle,
   Calendar,
+  CalendarCheck,
   FileText,
   MapPin,
   Package,
   Printer,
   RefreshCw,
+  ShieldCheck,
   Store,
   TrendingUp,
   Users,
@@ -72,6 +76,24 @@ function getPeriodDateRange(periodKey: string): { start: string; end: string } {
 export default function Reports() {
   const { staff, role } = useAuth();
   const userScope = useMemo(() => getUserScope(staff, role), [staff, role]);
+  const canViewHrAttendanceAudit = useMemo(
+    () =>
+      isUserAdminOrHR(
+        role,
+        staff?.assigned_role ||
+          (staff as any)?.user_roles?.key ||
+          (staff as any)?.user_roles?.name
+      ),
+    [role, staff]
+  );
+
+  const [activeReportTab, setActiveReportTab] = useState<"sales" | "attendance_audit">("sales");
+
+  useEffect(() => {
+    if (!canViewHrAttendanceAudit && activeReportTab === "attendance_audit") {
+      setActiveReportTab("sales");
+    }
+  }, [canViewHrAttendanceAudit, activeReportTab]);
 
   const initialBounds = useMemo(() => getPeriodDateRange("this_month"), []);
   const [allSales, setAllSales] = useState<Sale[]>([]);
@@ -368,110 +390,198 @@ export default function Reports() {
           </div>
         </div>
         <div className="reports-controls" style={{ flexWrap: "wrap", alignItems: "center" }}>
-          <div style={{ minWidth: 185 }}>
-            <SearchableSelect
-              value={period}
-              onChange={handlePeriodChange}
-              icon={<Calendar size={14} />}
-              placeholder="This Month"
-              searchPlaceholder="Search period..."
-              allOptionValue="all"
-              ariaLabel="Filter by period"
-              options={[
-                { value: "all", label: "All Time History" },
-                { value: "today", label: "Today" },
-                { value: "this_week", label: "This Week" },
-                { value: "this_month", label: "This Month" },
-                { value: "last_month", label: "Last Month" },
-                { value: "this_quarter", label: "This Quarter" },
-                { value: "this_year", label: "This Year" },
-                { value: "custom", label: "Custom Date Range" },
-              ]}
-            />
-          </div>
+          {activeReportTab === "sales" && (
+            <>
+              <div style={{ minWidth: 185 }}>
+                <SearchableSelect
+                  value={period}
+                  onChange={handlePeriodChange}
+                  icon={<Calendar size={14} />}
+                  placeholder="This Month"
+                  searchPlaceholder="Search period..."
+                  allOptionValue="all"
+                  ariaLabel="Filter by period"
+                  options={[
+                    { value: "all", label: "All Time History" },
+                    { value: "today", label: "Today" },
+                    { value: "this_week", label: "This Week" },
+                    { value: "this_month", label: "This Month" },
+                    { value: "last_month", label: "Last Month" },
+                    { value: "this_quarter", label: "This Quarter" },
+                    { value: "this_year", label: "This Year" },
+                    { value: "custom", label: "Custom Date Range" },
+                  ]}
+                />
+              </div>
 
-          <div style={{ minWidth: 180 }}>
-            <SearchableSelect
-              value={regionFilter}
-              onChange={setRegionFilter}
-              icon={<MapPin size={14} />}
-              placeholder="All Regions"
-              searchPlaceholder="Search region..."
-              ariaLabel="Filter by region"
-              options={[
-                { value: "all", label: "All Regions" },
-                ...regionOptions.map((r) => ({ value: r, label: r })),
-              ]}
-            />
-          </div>
+              <div style={{ minWidth: 180 }}>
+                <SearchableSelect
+                  value={regionFilter}
+                  onChange={setRegionFilter}
+                  icon={<MapPin size={14} />}
+                  placeholder="All Regions"
+                  searchPlaceholder="Search region..."
+                  ariaLabel="Filter by region"
+                  options={[
+                    { value: "all", label: "All Regions" },
+                    ...regionOptions.map((r) => ({ value: r, label: r })),
+                  ]}
+                />
+              </div>
 
-          <div style={{ minWidth: 190 }}>
-            <SearchableSelect
-              value={repFilter}
-              onChange={setRepFilter}
-              icon={<Users size={14} />}
-              placeholder="All Sales Reps"
-              searchPlaceholder="Search rep or role..."
-              ariaLabel="Filter by sales representative"
-              options={[
-                { value: "all", label: "All Sales Reps" },
-                ...repOptions.map((r) => ({
-                  value: r.name,
-                  label: r.name,
-                  sublabel: r.role,
-                  keywords: r.role,
-                })),
-              ]}
-            />
-          </div>
+              <div style={{ minWidth: 190 }}>
+                <SearchableSelect
+                  value={repFilter}
+                  onChange={setRepFilter}
+                  icon={<Users size={14} />}
+                  placeholder="All Sales Reps"
+                  searchPlaceholder="Search rep or role..."
+                  ariaLabel="Filter by sales representative"
+                  options={[
+                    { value: "all", label: "All Sales Reps" },
+                    ...repOptions.map((r) => ({
+                      value: r.name,
+                      label: r.name,
+                      sublabel: r.role,
+                      keywords: r.role,
+                    })),
+                  ]}
+                />
+              </div>
 
-          {period === "custom" && (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                aria-label="Start date"
-                style={{
-                  padding: "7px 10px",
-                  borderRadius: 8,
-                  border: "1px solid #cbd5e1",
-                  fontSize: "0.82rem",
-                  background: "#ffffff",
-                }}
-              />
-              <span style={{ fontSize: "0.8rem", color: "#64748b" }}>to</span>
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                aria-label="End date"
-                style={{
-                  padding: "7px 10px",
-                  borderRadius: 8,
-                  border: "1px solid #cbd5e1",
-                  fontSize: "0.82rem",
-                  background: "#ffffff",
-                }}
-              />
-            </div>
+              {period === "custom" && (
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    aria-label="Start date"
+                    style={{
+                      padding: "7px 10px",
+                      borderRadius: 8,
+                      border: "1px solid #cbd5e1",
+                      fontSize: "0.82rem",
+                      background: "#ffffff",
+                    }}
+                  />
+                  <span style={{ fontSize: "0.8rem", color: "#64748b" }}>to</span>
+                  <input
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    aria-label="End date"
+                    style={{
+                      padding: "7px 10px",
+                      borderRadius: 8,
+                      border: "1px solid #cbd5e1",
+                      fontSize: "0.82rem",
+                      background: "#ffffff",
+                    }}
+                  />
+                </div>
+              )}
+              <button
+                type="button"
+                className="report-print-btn"
+                onClick={handleExportCsv}
+                disabled={sales.length === 0}
+                style={{ background: "#ffffff", color: "#092c1f", border: "1px solid #cbd5e1" }}
+              >
+                <Download size={15} />
+                <span>Export CSV</span>
+              </button>
+              <button type="button" className="report-print-btn" onClick={handlePrint}>
+                <Printer size={15} />
+                <span>Print Report</span>
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            className="report-print-btn"
-            onClick={handleExportCsv}
-            disabled={sales.length === 0}
-            style={{ background: "#ffffff", color: "#092c1f", border: "1px solid #cbd5e1" }}
-          >
-            <Download size={15} />
-            <span>Export CSV</span>
-          </button>
-          <button type="button" className="report-print-btn" onClick={handlePrint}>
-            <Printer size={15} />
-            <span>Print Report</span>
-          </button>
         </div>
       </div>
+
+      {/* REPORT SUITE SWITCHER (HR & Admin see the restricted Attendance & Visits Audit tab) */}
+      {canViewHrAttendanceAudit && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            flexWrap: "wrap",
+            background: "#ffffff",
+            border: "1px solid #e0e8e4",
+            borderRadius: 12,
+            padding: "8px 12px",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveReportTab("sales")}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              padding: "8px 14px",
+              borderRadius: 8,
+              border: activeReportTab === "sales" ? "1px solid #075544" : "1px solid transparent",
+              background: activeReportTab === "sales" ? "#075544" : "transparent",
+              color: activeReportTab === "sales" ? "#ffffff" : "#475569",
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            <FileText size={15} />
+            <span>Commercial Sales Report</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveReportTab("attendance_audit")}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              padding: "8px 14px",
+              borderRadius: 8,
+              border:
+                activeReportTab === "attendance_audit"
+                  ? "1px solid #075544"
+                  : "1px solid transparent",
+              background: activeReportTab === "attendance_audit" ? "#075544" : "transparent",
+              color: activeReportTab === "attendance_audit" ? "#ffffff" : "#475569",
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            <CalendarCheck size={15} />
+            <span>Workforce Attendance &amp; Visits Audit</span>
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 3,
+                fontSize: 10.5,
+                fontWeight: 700,
+                padding: "1px 7px",
+                borderRadius: 999,
+                background:
+                  activeReportTab === "attendance_audit"
+                    ? "rgba(255,255,255,0.2)"
+                    : "#ecfdf5",
+                color: activeReportTab === "attendance_audit" ? "#ffffff" : "#065f46",
+              }}
+            >
+              <ShieldCheck size={11} /> HR &amp; Admin
+            </span>
+          </button>
+        </div>
+      )}
+
+      {canViewHrAttendanceAudit && activeReportTab === "attendance_audit" ? (
+        <AttendanceComplianceReport />
+      ) : (
+        <>
 
       {error && (
         <div
@@ -819,6 +929,8 @@ export default function Reports() {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );
