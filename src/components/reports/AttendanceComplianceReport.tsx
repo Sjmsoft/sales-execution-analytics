@@ -1095,36 +1095,39 @@ export function AttendanceComplianceReport() {
         {/* SEARCHABLE FILTER BAR + DATE RANGE */}
         <div
           style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(185px, 1fr))",
+            display: "flex",
+            flexWrap: "wrap",
             gap: 10,
             alignItems: "center",
           }}
         >
-          <SearchableSelect
-            value={selectedMonth}
-            onChange={handleMonthChange}
-            icon={<Calendar size={14} />}
-            placeholder="Select Month"
-            searchPlaceholder="Search month (e.g. Nov 2026)..."
-            allOptionValue=""
-            ariaLabel="Filter by month"
-            options={monthOptions}
-          />
+          <div style={{ flex: "1 1 185px", minWidth: 175 }}>
+            <SearchableSelect
+              value={selectedMonth}
+              onChange={handleMonthChange}
+              icon={<Calendar size={14} />}
+              placeholder="Select Month"
+              searchPlaceholder="Search month (e.g. Nov 2026)..."
+              allOptionValue=""
+              ariaLabel="Filter by month"
+              options={monthOptions}
+            />
+          </div>
 
           <div
             style={{
+              flex: "1.5 1 285px",
+              minWidth: 270,
               display: "flex",
               alignItems: "center",
               gap: 6,
               height: 40,
               padding: "0 10px",
               borderRadius: 8,
+              boxSizing: "border-box",
               border:
                 selectedMonth === "custom" ? "1px solid #075544" : "1px solid #e2e8f0",
               background: selectedMonth === "custom" ? "#f0fdf9" : "#ffffff",
-              gridColumn: "span 1",
-              minWidth: 250,
             }}
             title="Filter by custom start and end date"
           >
@@ -1144,8 +1147,8 @@ export function AttendanceComplianceReport() {
                 fontWeight: 600,
                 color: "#0f172a",
                 outline: "none",
-                width: "100%",
-                minWidth: 0,
+                flex: 1,
+                minWidth: 112,
               }}
             />
             <span style={{ fontSize: 11.5, color: "#64748b", flexShrink: 0 }}>to</span>
@@ -1165,50 +1168,56 @@ export function AttendanceComplianceReport() {
                 fontWeight: 600,
                 color: "#0f172a",
                 outline: "none",
-                width: "100%",
-                minWidth: 0,
+                flex: 1,
+                minWidth: 112,
               }}
             />
           </div>
 
-          <SearchableSelect
-            value={roleFilter}
-            onChange={(val) => {
-              setRoleFilter(val);
-              setRepFilter("all");
-            }}
-            icon={<Users size={14} />}
-            placeholder="All Roles"
-            searchPlaceholder="Search role..."
-            ariaLabel="Filter by role"
-            options={[{ value: "all", label: "All Roles" }, ...roleOptions]}
-          />
+          <div style={{ flex: "1 1 175px", minWidth: 165 }}>
+            <SearchableSelect
+              value={roleFilter}
+              onChange={(val) => {
+                setRoleFilter(val);
+                setRepFilter("all");
+              }}
+              icon={<Users size={14} />}
+              placeholder="All Roles"
+              searchPlaceholder="Search role..."
+              ariaLabel="Filter by role"
+              options={[{ value: "all", label: "All Roles" }, ...roleOptions]}
+            />
+          </div>
 
-          <SearchableSelect
-            value={regionFilter}
-            onChange={(val) => {
-              setRegionFilter(val);
-              setRepFilter("all");
-            }}
-            icon={<MapPin size={14} />}
-            placeholder="All Regions"
-            searchPlaceholder="Search region..."
-            ariaLabel="Filter by region"
-            options={[
-              { value: "all", label: "All Regions" },
-              ...regionOptions.map((r) => ({ value: r, label: r })),
-            ]}
-          />
+          <div style={{ flex: "1 1 175px", minWidth: 165 }}>
+            <SearchableSelect
+              value={regionFilter}
+              onChange={(val) => {
+                setRegionFilter(val);
+                setRepFilter("all");
+              }}
+              icon={<MapPin size={14} />}
+              placeholder="All Regions"
+              searchPlaceholder="Search region..."
+              ariaLabel="Filter by region"
+              options={[
+                { value: "all", label: "All Regions" },
+                ...regionOptions.map((r) => ({ value: r, label: r })),
+              ]}
+            />
+          </div>
 
-          <SearchableSelect
-            value={repFilter}
-            onChange={setRepFilter}
-            icon={<UserCheck size={14} />}
-            placeholder="All Active Staff"
-            searchPlaceholder="Search staff by name or role..."
-            ariaLabel="Filter by sales representative or staff"
-            options={[{ value: "all", label: "All Active Staff" }, ...repOptions]}
-          />
+          <div style={{ flex: "1 1 185px", minWidth: 175 }}>
+            <SearchableSelect
+              value={repFilter}
+              onChange={setRepFilter}
+              icon={<UserCheck size={14} />}
+              placeholder="All Active Staff"
+              searchPlaceholder="Search staff by name or role..."
+              ariaLabel="Filter by sales representative or staff"
+              options={[{ value: "all", label: "All Active Staff" }, ...repOptions]}
+            />
+          </div>
         </div>
 
         {/* QUICK COMPLIANCE STATUS PILLS */}
