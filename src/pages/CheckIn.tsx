@@ -399,8 +399,18 @@ export default function CheckIn() {
   const navigate = useNavigate();
   const location = useLocation();
   const { staff, role } = useAuth();
-  const roleKey = (role?.key || staff?.user_roles?.key || staff?.assigned_role || "").toLowerCase();
+  const roleKey = (role?.key || staff?.user_roles?.key || staff?.assigned_role || "").toLowerCase().trim();
+  const roleNameLower = (role?.name || staff?.user_roles?.name || "").toLowerCase();
   const isBA = roleKey === "brand_ambassador" || roleKey === "ba" || roleKey === "vsr";
+  const isTmOrRsm =
+    roleKey === "sales_executive" ||
+    roleKey === "tm" ||
+    roleKey === "trade_manager" ||
+    roleKey === "regional_sales_manager" ||
+    roleKey === "rsm" ||
+    roleNameLower.includes("trade manager") ||
+    roleNameLower.includes("sales executive") ||
+    roleNameLower.includes("regional sales manager");
 
   const {
     userLocation,
@@ -426,14 +436,22 @@ export default function CheckIn() {
 
   // Form Mode: "attendance" (Daily Work Shift) vs "outlet" (Store Visit)
   const [selectedVisitType, setSelectedVisitType] = useState<VisitType>(
-    !isBA && isOutletRoute ? "outlet" : "attendance"
+    isBA ? "attendance" : isTmOrRsm || isOutletRoute ? "outlet" : "attendance"
   );
 
-  // Sync mode with route changes & enforce attendance-only mode for BA profiles
+  // Sync mode with route changes & enforce role-dedicated check-in modes:
+  // - BA / VSR: Daily Attendance only
+  // - Trade Manager (TM) / Regional Sales Manager (RSM): Outlet Trade Visit only
   useEffect(() => {
     if (isBA) {
       if (selectedVisitType !== "attendance") {
         setSelectedVisitType("attendance");
+      }
+      return;
+    }
+    if (isTmOrRsm) {
+      if (selectedVisitType !== "outlet") {
+        setSelectedVisitType("outlet");
       }
       return;
     }
@@ -442,7 +460,7 @@ export default function CheckIn() {
     } else if (location.pathname === "/attendance" || location.pathname === "/check-in") {
       setSelectedVisitType("attendance");
     }
-  }, [isBA, isOutletRoute, location.pathname]);
+  }, [isBA, isTmOrRsm, isOutletRoute, location.pathname, selectedVisitType]);
 
   // Session state
   const [pageStatus, setPageStatus] = useState<PageStatus>("loading");
@@ -636,10 +654,10 @@ export default function CheckIn() {
             longitude: cachedCoords.longitude ?? 3.3792,
             accuracy: cachedCoords.accuracy ?? 10,
             distanceMeters: cachedCoords.distanceMeters ?? 0,
-            visitType: active.type,
+            visitType: isTmOrRsm ? "outlet" : active.type,
             outcome: active.outcome,
           });
-          setSelectedVisitType(active.type);
+          setSelectedVisitType(isTmOrRsm ? "outlet" : active.type);
           setElapsed(Math.floor((Date.now() - new Date(active.checkInAt).getTime()) / 1000));
           setPageStatus("checked-in");
         } else {
@@ -899,6 +917,12 @@ export default function CheckIn() {
         ? `[Geofence: ${finalCoords.providerName} | Dist: ${finalCoords.distanceMeters ?? "0"}m | Sig: ${finalCoords.signature ?? "LIVE"}]`
         : undefined;
 
+      const effectiveVisitType: VisitType = isBA
+        ? "attendance"
+        : isTmOrRsm
+        ? "outlet"
+        : selectedVisitType;
+
       const visit = await createVisit({
         outletId: selectedOutlet.id,
         staffId: staff.id,
@@ -906,7 +930,7 @@ export default function CheckIn() {
         longitude: finalCoords.longitude,
         accuracy: finalCoords.accuracy,
         distance: finalCoords.distanceMeters ?? 0,
-        visitType: selectedVisitType,
+        visitType: effectiveVisitType,
         notes: geoNotes,
       });
 
@@ -937,25 +961,25 @@ export default function CheckIn() {
         longitude: finalCoords.longitude,
         accuracy: finalCoords.accuracy,
         distanceMeters: finalCoords.distanceMeters,
-        visitType: selectedVisitType,
+        visitType: effectiveVisitType,
       });
       setElapsed(0);
       setPageStatus("checked-in");
 
       addNotification({
         title:
-          selectedVisitType === "attendance"
+          effectiveVisitType === "attendance"
             ? `📍 Daily Shift Check-In Verified`
             : `🏪 Outlet Visit Check-In: ${selectedOutlet.name}`,
         message: `GPS verified at ${selectedOutlet.name} (${finalCoords.distanceMeters ?? 0}m from perimeter).`,
-        type: selectedVisitType === "attendance" ? "attendance" : "visit",
+        type: effectiveVisitType === "attendance" ? "attendance" : "visit",
         priority: "normal",
         sender: staff.name || "Field GPS Engine",
         senderId: staff.id,
         recipientId: staff.id,
         link: "/visits",
         actionLabel: "View Visits History",
-        category: selectedVisitType === "attendance" ? "ATTENDANCE" : "VISIT",
+        category: effectiveVisitType === "attendance" ? "ATTENDANCE" : "VISIT",
       });
     } catch (err: unknown) {
       setPageStatus("idle");
@@ -1070,7 +1094,11 @@ export default function CheckIn() {
             <div className="checkin-hero-title-wrap">
               <div className="checkin-hero-title-row">
                 <h1 className="checkin-hero-heading">
-                  {isBA ? "Daily Attendance Check-In" : "Field Check-In & Attendance"}
+                  {isBA
+                    ? "Daily Attendance Check-In"
+                    : isTmOrRsm
+                    ? "Outlet Trade Visit Check-In"
+                    : "Field Check-In & Attendance"}
                 </h1>
                 <span className="checkin-hero-badge">
                   <ShieldCheck size={12} /> Geofence Guard Live
@@ -1079,6 +1107,8 @@ export default function CheckIn() {
               <p className="checkin-hero-subtitle">
                 {isBA
                   ? "Daily work-shift attendance and duty station check-in with verified GPS perimeter authentication."
+                  : isTmOrRsm
+                  ? "Retail outlet trade visit check-in station with real-time GPS perimeter verification."
                   : "Unified work-shift attendance & trade outlet check-in station with real-time GPS perimeter verification."}
               </p>
             </div>
@@ -1497,31 +1527,39 @@ export default function CheckIn() {
           {/* Step 1: Mode Selector Toggle */}
           <div style={{ marginBottom: 24 }}>
             <div className="checkin-section-label">
-              <span>{isBA ? "1. Check-In Category: Daily Attendance (Shift)" : "1. Select Check-In Category"}</span>
+              <span>
+                {isBA
+                  ? "1. Check-In Category: Daily Attendance (Shift)"
+                  : isTmOrRsm
+                  ? "1. Check-In Category: Outlet Trade Visit"
+                  : "1. Select Check-In Category"}
+              </span>
             </div>
-            <div className={`checkin-category-grid ${isBA ? "single-category" : ""}`}>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedVisitType("attendance");
-                  setGpsStatus("idle");
-                  setVerifiedGpsData(null);
-                }}
-                className={`checkin-category-card ${selectedVisitType === "attendance" ? "selected" : ""}`}
-              >
-                <div>
-                  <div className="checkin-category-top">
-                    <div className="checkin-category-icon attendance">
-                      <CalendarCheck size={22} />
+            <div className={`checkin-category-grid ${isBA || isTmOrRsm ? "single-category" : ""}`}>
+              {!isTmOrRsm && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedVisitType("attendance");
+                    setGpsStatus("idle");
+                    setVerifiedGpsData(null);
+                  }}
+                  className={`checkin-category-card ${selectedVisitType === "attendance" ? "selected" : ""}`}
+                >
+                  <div>
+                    <div className="checkin-category-top">
+                      <div className="checkin-category-icon attendance">
+                        <CalendarCheck size={22} />
+                      </div>
+                      <span className="checkin-category-badge">{isBA ? "BA Dedicated Shift" : "Shift Duty"}</span>
                     </div>
-                    <span className="checkin-category-badge">{isBA ? "BA Dedicated Shift" : "Shift Duty"}</span>
+                    <h4 className="checkin-category-title">Daily Attendance (Shift)</h4>
+                    <p className="checkin-category-desc">
+                      Record daily work-shift resumption, hours, and duty station attendance.
+                    </p>
                   </div>
-                  <h4 className="checkin-category-title">Daily Attendance (Shift)</h4>
-                  <p className="checkin-category-desc">
-                    Record daily work-shift resumption, hours, and duty station attendance.
-                  </p>
-                </div>
-              </button>
+                </button>
+              )}
 
               {!isBA && (
                 <button
@@ -1538,7 +1576,9 @@ export default function CheckIn() {
                       <div className="checkin-category-icon outlet">
                         <Store size={22} />
                       </div>
-                      <span className="checkin-category-badge">Customer Visit</span>
+                      <span className="checkin-category-badge">
+                        {isTmOrRsm ? "TM / RSM Trade Visit" : "Customer Visit"}
+                      </span>
                     </div>
                     <h4 className="checkin-category-title">Outlet Trade Visit</h4>
                     <p className="checkin-category-desc">
