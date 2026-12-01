@@ -1,5 +1,10 @@
 import penEdgeLogoUrl from "../assets/pen-edge-logo.png";
 import type { CompiledSalesInvoice } from "../services/invoiceEmailService";
+import {
+  formatCompanyAddressLines,
+  getCachedCompanyDetails,
+  loadCompanyDetails,
+} from "../services/companyDetailsService";
 
 export interface GeneratedInvoicePdf {
   fileName: string;
@@ -177,6 +182,8 @@ export async function generateInvoiceReceiptPdf(
   const hqBlockWidth = 440;
   const hqLeftX = W - padX - hqBlockWidth;
 
+  const company = await loadCompanyDetails().catch(() => getCachedCompanyDetails());
+
   if (logoImg && logoImg.naturalWidth > 0) {
     const targetLogoW = 440;
     const scale = targetLogoW / logoImg.naturalWidth;
@@ -187,17 +194,23 @@ export async function generateInvoiceReceiptPdf(
     ctx.fillStyle = "#0b2559";
     ctx.font = `800 44px ${fontStack}`;
     ctx.textAlign = "right";
-    ctx.fillText("PEN EDGE LIMITED", W - padX, curY);
+    ctx.fillText(company.companyName.toUpperCase(), W - padX, curY);
     curY += 62;
   }
 
   ctx.fillStyle = "#000000";
-  ctx.font = `600 22px ${fontStack}`;
+  ctx.font = `600 21px ${fontStack}`;
   ctx.textAlign = "left";
-  const hqLines = ["2a Kudirat Abiola way,", "Alausa Ikeja,", "Lagos Nigeria"];
+  const hqLines = [
+    ...formatCompanyAddressLines(company.address),
+    ...(company.email ? [company.email] : []),
+  ];
   for (const line of hqLines) {
-    ctx.fillText(line, hqLeftX + 18, curY);
-    curY += 32;
+    const wrapped = wrapCanvasText(ctx, line, W - padX - (hqLeftX + 18));
+    for (const wl of wrapped) {
+      ctx.fillText(wl, hqLeftX + 18, curY);
+      curY += 30;
+    }
   }
 
   // 2. INVOICE TO (Left)
@@ -376,13 +389,14 @@ export async function generateInvoiceReceiptPdf(
   ctx.fillRect(0, footerTopY, W, footerH);
 
   ctx.fillStyle = "#ffffff";
-  ctx.font = `500 21px ${fontStack}`;
+  ctx.font = `500 19px ${fontStack}`;
   ctx.textAlign = "center";
-  ctx.fillText(
-    "Tel: 234-707-1739697      •      12a Kudirat Abiola way, Alausa Ikeja, Lagos Nigeria",
-    W / 2,
-    footerTopY + 34
-  );
+  const footerParts = [
+    company.phone ? `Tel: ${company.phone}` : "",
+    company.email || "",
+    company.address || "",
+  ].filter(Boolean);
+  ctx.fillText(footerParts.join("    •    "), W / 2, footerTopY + 34, W - 80);
 
   const jpegDataUrl = canvas.toDataURL("image/jpeg", 0.92);
   const { bytes: jpegBytes } = dataUrlToUint8Array(jpegDataUrl);
