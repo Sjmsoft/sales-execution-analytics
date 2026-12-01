@@ -234,16 +234,32 @@ function buildPaginationItems(current: number, total: number): (number | "ellips
 export function AttendanceComplianceReport() {
   const { staff, role } = useAuth();
 
-  const canAccess = useMemo(
-    () =>
+  const canAccess = useMemo(() => {
+    const rawRole = (
+      role?.key ||
+      staff?.assigned_role ||
+      (staff as any)?.user_roles?.key ||
+      (staff as any)?.user_roles?.name ||
+      ""
+    )
+      .toString()
+      .toLowerCase()
+      .trim();
+    const roleName = (role?.name || (staff as any)?.user_roles?.name || "").toLowerCase();
+    const isNsm =
+      rawRole === "national_sales_manager" ||
+      rawRole === "nsm" ||
+      roleName.includes("national sales manager");
+    return (
+      isNsm ||
       isUserAdminOrHR(
         role,
         staff?.assigned_role ||
           (staff as any)?.user_roles?.key ||
           (staff as any)?.user_roles?.name
-      ),
-    [role, staff]
-  );
+      )
+    );
+  }, [role, staff]);
 
   const monthOptions = useMemo(
     () => [{ value: "custom", label: "Custom Date Range" }, ...buildMonthOptions()],
@@ -872,7 +888,7 @@ export function AttendanceComplianceReport() {
       <p>${escapeHtml(filterSummaryText)}</p>
     </div>
     <div class="meta">
-      <div><strong>Pen Edge Beverages</strong> • HR &amp; Admin Confidential</div>
+      <div><strong>Pen Edge Beverages</strong> • HR, Admin &amp; NSM Confidential</div>
       <div>Generated: ${escapeHtml(generatedAt)}</div>
     </div>
   </div>
@@ -903,7 +919,7 @@ export function AttendanceComplianceReport() {
     <tbody>${rowsHtml}</tbody>
   </table>
   <div class="foot">
-    <span>Restricted to HR &amp; Administrator Roles</span>
+    <span>Restricted to HR, Administrator &amp; NSM Roles</span>
     <span>Period: ${escapeHtml(monthBounds.start)} to ${escapeHtml(monthBounds.end)}</span>
   </div>
   <script>window.onload = function() { window.print(); };</script>
@@ -989,7 +1005,7 @@ export function AttendanceComplianceReport() {
                   border: "1px solid #a7f3d0",
                 }}
               >
-                <ShieldCheck size={12} /> HR &amp; Admin Only
+                <ShieldCheck size={12} /> HR, Admin &amp; NSM Only
               </span>
             </div>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#64748b" }}>

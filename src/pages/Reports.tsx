@@ -76,16 +76,32 @@ function getPeriodDateRange(periodKey: string): { start: string; end: string } {
 export default function Reports() {
   const { staff, role } = useAuth();
   const userScope = useMemo(() => getUserScope(staff, role), [staff, role]);
-  const canViewHrAttendanceAudit = useMemo(
-    () =>
+  const canViewHrAttendanceAudit = useMemo(() => {
+    const rawRole = (
+      role?.key ||
+      staff?.assigned_role ||
+      (staff as any)?.user_roles?.key ||
+      (staff as any)?.user_roles?.name ||
+      ""
+    )
+      .toString()
+      .toLowerCase()
+      .trim();
+    const roleName = (role?.name || (staff as any)?.user_roles?.name || "").toLowerCase();
+    const isNsm =
+      rawRole === "national_sales_manager" ||
+      rawRole === "nsm" ||
+      roleName.includes("national sales manager");
+    return (
+      isNsm ||
       isUserAdminOrHR(
         role,
         staff?.assigned_role ||
           (staff as any)?.user_roles?.key ||
           (staff as any)?.user_roles?.name
-      ),
-    [role, staff]
-  );
+      )
+    );
+  }, [role, staff]);
 
   const [activeReportTab, setActiveReportTab] = useState<"sales" | "attendance_audit">("sales");
 
@@ -572,7 +588,7 @@ export default function Reports() {
                 color: activeReportTab === "attendance_audit" ? "#ffffff" : "#065f46",
               }}
             >
-              <ShieldCheck size={11} /> HR &amp; Admin
+              <ShieldCheck size={11} /> HR, Admin &amp; NSM
             </span>
           </button>
         </div>
