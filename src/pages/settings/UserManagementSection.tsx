@@ -62,7 +62,7 @@ export function UserManagementSection() {
   const [search, setSearch] = useState("");
   const [regionFilter, setRegionFilter] = useState("all");
   const [roleFilter, setRoleFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("active");
   const [managerFilter, setManagerFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<SortOption>("hierarchy");
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");

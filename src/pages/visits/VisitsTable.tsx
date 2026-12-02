@@ -47,6 +47,51 @@ type VisitsTableProps = {
   loading?: boolean;
 };
 
+function formatVisitStatusLabel(visit: VisitRecord): string {
+  if (visit.status === "Active") {
+    return visit.type === "attendance" ? "On Shift" : "In Progress";
+  }
+  return visit.status;
+}
+
+function formatVisitOutcomeLabel(visit: VisitRecord): string {
+  if (
+    visit.status === "Active" &&
+    (!visit.outcome || visit.outcome.toLowerCase() === "pending")
+  ) {
+    return "Awaiting Check-Out";
+  }
+  return visit.outcome;
+}
+
+function formatVisitNoteForDisplay(visit: VisitRecord): string | null {
+  const raw = (visit.notes || "").trim();
+  if (!raw) return null;
+
+  const geoMatch = raw.match(/\[Geofence:\s*[^|\]]*\|\s*Dist:\s*([^|\]]+?)(?:\s*\|[^\]]*)?\]/i);
+  const cleanedUserNote = raw
+    .replace(/\[Geofence:[^\]]*\]/gi, "")
+    .replace(/^\s*[-|•·]+\s*/, "")
+    .trim();
+
+  if (cleanedUserNote) {
+    return cleanedUserNote;
+  }
+
+  if (geoMatch) {
+    const distRaw = geoMatch[1].trim();
+    const distLabel = distRaw && distRaw !== "0m" ? ` (${distRaw} from perimeter)` : "";
+    if (visit.status === "Active") {
+      return visit.type === "attendance"
+        ? `Shift in progress — GPS check-in verified${distLabel}`
+        : `Outlet visit in progress — GPS check-in verified${distLabel}`;
+    }
+    return `GPS check-in verified${distLabel}`;
+  }
+
+  return raw;
+}
+
 export function VisitsTable({
   visits,
   allFilteredCount,
@@ -188,6 +233,14 @@ export function VisitsTable({
               visits.map((visit) => {
                 const isSelected = selectedIds.includes(visit.id);
 
+                const displayNote = formatVisitNoteForDisplay(visit);
+                const statusLabel = formatVisitStatusLabel(visit);
+                const outcomeLabel = formatVisitOutcomeLabel(visit);
+                const durationLabel =
+                  visit.status === "Active" && visit.duration === "Active"
+                    ? "Ongoing"
+                    : visit.duration;
+
                 return (
                   <tr key={visit.id} className={isSelected ? "row-selected" : ""}>
                     <td>
@@ -207,13 +260,13 @@ export function VisitsTable({
                           <strong className="outlet-name-text" title={visit.outlet}>{visit.outlet}</strong>
                           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
                             <small className="outlet-id-tag">ID: {visit.id.slice(0, 8)}</small>
-                            {visit.notes && (
+                            {displayNote && (
                               <span
                                 className="outlet-note-badge"
-                                title={`Note: ${visit.notes}`}
+                                title={visit.notes || displayNote}
                               >
                                 <FileText size={10} style={{ flexShrink: 0 }} />
-                                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{visit.notes}</span>
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{displayNote}</span>
                               </span>
                             )}
                           </div>
@@ -232,21 +285,23 @@ export function VisitsTable({
                       </div>
                     </td>
                     <td>
-                      <span className="time-badge">{visit.time}</span>
+                      <span className="time-badge">
+                        {visit.status === "Active" ? `Checked in ${visit.time}` : visit.time}
+                      </span>
                     </td>
                     <td>
                       <span className="duration-pill">
                         <Clock3 size={12} />
-                        {visit.duration}
+                        {durationLabel}
                       </span>
                     </td>
                     <td>
                       <div className="status-cell-stack">
                         <span className={`visit-status-badge status-${visit.status.toLowerCase()}`}>
-                          {visit.status}
+                          {statusLabel}
                         </span>
                         <span className={`visit-outcome-badge outcome-${visit.outcome.toLowerCase()}`}>
-                          {visit.outcome}
+                          {outcomeLabel}
                         </span>
                       </div>
                     </td>
@@ -387,6 +442,9 @@ export function VisitsTable({
         ) : (
           visits.map((visit) => {
             const isSelected = selectedIds.includes(visit.id);
+            const displayNote = formatVisitNoteForDisplay(visit);
+            const statusLabel = formatVisitStatusLabel(visit);
+            const outcomeLabel = formatVisitOutcomeLabel(visit);
 
             return (
               <div
@@ -408,16 +466,17 @@ export function VisitsTable({
                   </div>
                   <div className="card-status-cluster">
                     <span className={`visit-status-badge status-${visit.status.toLowerCase()}`}>
-                      {visit.status}
+                      {statusLabel}
                     </span>
                     <span className={`visit-outcome-badge outcome-${visit.outcome.toLowerCase()}`}>
-                      {visit.outcome}
+                      {outcomeLabel}
                     </span>
                   </div>
                 </div>
 
-                {visit.notes && (
+                {displayNote && (
                   <div
+                    title={visit.notes || displayNote}
                     style={{
                       margin: "8px 0 2px",
                       padding: "6px 8px",
@@ -431,7 +490,7 @@ export function VisitsTable({
                     }}
                   >
                     <FileText size={13} style={{ marginTop: 2, flexShrink: 0, color: "#166534" }} />
-                    <span style={{ wordBreak: "break-word" }}>{visit.notes}</span>
+                    <span style={{ wordBreak: "break-word" }}>{displayNote}</span>
                   </div>
                 )}
 
@@ -446,7 +505,11 @@ export function VisitsTable({
                   </div>
                   <div className="card-meta-item">
                     <Clock3 size={13} className="text-muted" />
-                    <span>{visit.time} ({visit.duration})</span>
+                    <span>
+                      {visit.status === "Active"
+                        ? `Checked in ${visit.time} · Ongoing`
+                        : `${visit.time} (${visit.duration})`}
+                    </span>
                   </div>
                 </div>
 
