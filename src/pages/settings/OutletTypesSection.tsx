@@ -224,7 +224,7 @@ export function OutletTypesSection() {
         style={{
           border: "1px solid #e2e8f0",
           borderRadius: "12px",
-          overflow: "hidden",
+          overflowX: "auto",
           backgroundColor: "#ffffff",
         }}
       >
