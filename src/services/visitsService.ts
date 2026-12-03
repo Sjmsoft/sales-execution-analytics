@@ -636,6 +636,20 @@ async function resolveRemoteOutletId(outletId: string): Promise<string> {
   return inserted.id as string;
 }
 
+export class ActiveVisitExistsError extends Error {
+  activeVisit: ActiveVisit;
+
+  constructor(activeVisit: ActiveVisit) {
+    const label = activeVisit.type === "attendance" ? "shift attendance" : "outlet visit";
+    const where = activeVisit.outlet || "your previous location";
+    super(
+      `You still have an active ${label} at ${where}. Please complete check-out with a photo before starting a new check-in.`
+    );
+    this.name = "ActiveVisitExistsError";
+    this.activeVisit = activeVisit;
+  }
+}
+
 export async function createVisit(input: {
   outletId: string;
   staffId: string;
@@ -646,6 +660,13 @@ export async function createVisit(input: {
   visitType: VisitType;
   notes?: string | null;
 }) {
+  // 1. Block new check-in if this staff member already has an unclosed active visit.
+  // Never silently auto-close a prior visit without check-out & photo evidence.
+  const existingActive = await getActiveVisit(input.staffId);
+  if (existingActive) {
+    throw new ActiveVisitExistsError(existingActive);
+  }
+
   let resolvedOutletId = input.outletId;
   if (typeof navigator === "undefined" || navigator.onLine) {
     try {
@@ -655,31 +676,7 @@ export async function createVisit(input: {
     }
   }
 
-  // Auto-complete any prior active visit of the same type for this staff member
-  if (typeof navigator === "undefined" || navigator.onLine) {
-    try {
-      await (supabase.from("visits") as any)
-        .update({
-          check_out_at: new Date().toISOString(),
-          status: "Completed",
-          outcome: "Successful",
-        })
-        .eq("staff_id", input.staffId)
-        .eq("visit_type", input.visitType)
-        .is("check_out_at", null);
-    } catch (closeErr) {
-      console.warn("Notice: Auto-closing prior active visit notice:", closeErr);
-    }
-  }
-
-  // Auto-close in local visits cache
-  const localVisits = getLocalVisits();
-  const updatedLocal = localVisits.map((v) => {
-    if (v.staffId === input.staffId && v.type === input.visitType && v.status === "Active") {
-      return { ...v, status: "Completed" as const, duration: "Completed" };
-    }
-    return v;
-  });
+  const updatedLocal = getLocalVisits();
 
   const generatedId = generateUuid();
   const nowIso = new Date().toISOString();
@@ -729,27 +726,13 @@ export async function createVisit(input: {
         .single();
 
       if (error && String(error.message || "").includes("visits_one_active_visit_per_staff_idx")) {
-        console.warn("Detected legacy unique index constraint; auto-resolving lingering active visits...");
-        try {
-          await (supabase.from("visits") as any)
-            .update({
-              check_out_at: new Date().toISOString(),
-              status: "Completed",
-              outcome: "Successful",
-            })
-            .eq("staff_id", input.staffId)
-            .is("check_out_at", null);
-
-          const retry = await (supabase.from("visits") as any)
-            .insert(insertPayload)
-            .select("id")
-            .single();
-
-          created = retry.data;
-          error = retry.error;
-        } catch (retryErr) {
-          console.warn("Retry after auto-closing legacy visits error:", retryErr);
+        const lingeringActive = await getActiveVisit(input.staffId);
+        if (lingeringActive) {
+          throw new ActiveVisitExistsError(lingeringActive);
         }
+        throw new Error(
+          "You already have an active check-in in progress. Please check out with a photo before starting a new check-in."
+        );
       }
 
       if (!error && created) {
@@ -770,6 +753,15 @@ export async function createVisit(input: {
         console.warn("Supabase createVisit notice (queuing for offline sync):", error);
       }
     } catch (netErr) {
+      if (netErr instanceof ActiveVisitExistsError) {
+        throw netErr;
+      }
+      if (
+        netErr instanceof Error &&
+        netErr.message.includes("already have an active check-in")
+      ) {
+        throw netErr;
+      }
       console.warn("createVisit network notice (queuing for offline sync):", netErr);
     }
   }
@@ -784,63 +776,89 @@ export async function createVisit(input: {
 }
 
 export async function uploadVisitSignOutPhoto(visitId: string, file: File): Promise<string> {
-  // 1. Ensure image is compressed before uploading to storage
-  const compressed = await compressImage(file, {
-    maxWidth: 1280,
-    maxHeight: 1280,
-    quality: 0.75,
-    maxSizeMB: 0.45,
-  });
-
-  // 2. Prepare compact base64 data URL from the already-compressed image as persistent fallback
-  let fallbackDataUrl = "";
+  // 1. Compress image before uploading to storage (fall back to original file if canvas compression fails)
+  let uploadFile: File = file;
   try {
-    const { dataUrl } = await compressImageToDataUrl(compressed, {
+    uploadFile = await compressImage(file, {
+      maxWidth: 1280,
+      maxHeight: 1280,
+      quality: 0.75,
+      maxSizeMB: 0.45,
+    });
+  } catch (compErr) {
+    console.warn("Image compression notice, using original file for upload:", compErr);
+    uploadFile = file;
+  }
+
+  // 2. Prepare compact base64 preview for instant local display cache
+  let previewDataUrl = "";
+  try {
+    const { dataUrl } = await compressImageToDataUrl(uploadFile, {
       maxWidth: 800,
       maxHeight: 800,
       quality: 0.72,
     });
-    fallbackDataUrl = dataUrl;
+    previewDataUrl = dataUrl;
   } catch {}
 
-  const extension = compressed.name.split(".").pop()?.toLowerCase() || "jpg";
+  const extension = uploadFile.name.split(".").pop()?.toLowerCase() || "jpg";
   const path = `${visitId}/${crypto.randomUUID()}.${extension}`;
 
-  try {
-    const { error } = await supabase.storage
-      .from("visit-photos")
-      .upload(path, compressed, { contentType: compressed.type || "image/jpeg", upsert: true });
+  // 3. Upload to Supabase Storage with automatic retries for transient mobile network drops
+  const retryDelaysMs = [0, 700, 1600];
+  let lastUploadError: unknown = null;
 
-    if (!error) {
-      const { data: pubData } = supabase.storage.from("visit-photos").getPublicUrl(path);
-      const publicUrl = pubData?.publicUrl || path;
-
-      try {
-        if (fallbackDataUrl) {
-          localStorage.setItem(`visit_photo_${path}`, fallbackDataUrl);
-          localStorage.setItem(`visit_photo_${publicUrl}`, fallbackDataUrl);
-          localStorage.setItem(`visit_photo_${visitId}`, fallbackDataUrl);
-        }
-      } catch {}
-
-      return publicUrl;
+  for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+    if (retryDelaysMs[attempt] > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
     }
-    console.warn("Storage upload warning, using local photo fallback:", error);
-  } catch (err) {
-    console.warn("Storage upload notice, using local photo fallback:", err);
-  }
-
-  // If storage upload failed (network, offline, RLS, etc.), return the compressed Data URL directly
-  // so the photo is NEVER lost and is immediately viewable!
-  if (fallbackDataUrl) {
     try {
-      localStorage.setItem(`visit_photo_${visitId}`, fallbackDataUrl);
-      localStorage.setItem(`visit_photo_${path}`, fallbackDataUrl);
-    } catch {}
-    return fallbackDataUrl;
+      const { error } = await supabase.storage
+        .from("visit-photos")
+        .upload(path, uploadFile, {
+          contentType: uploadFile.type || "image/jpeg",
+          upsert: true,
+        });
+
+      if (!error) {
+        const { data: pubData } = supabase.storage.from("visit-photos").getPublicUrl(path);
+        const publicUrl = pubData?.publicUrl || path;
+
+        try {
+          if (previewDataUrl) {
+            localStorage.setItem(`visit_photo_${path}`, previewDataUrl);
+            localStorage.setItem(`visit_photo_${publicUrl}`, previewDataUrl);
+            localStorage.setItem(`visit_photo_${visitId}`, previewDataUrl);
+          }
+        } catch {}
+
+        return publicUrl;
+      }
+
+      lastUploadError = error;
+      console.warn(`Storage upload attempt ${attempt + 1} failed:`, error);
+    } catch (err) {
+      lastUploadError = err;
+      console.warn(`Storage upload attempt ${attempt + 1} exception:`, err);
+    }
   }
 
-  return `photo_${Date.now()}_${file.name}`;
+  // 4. Do NOT silently save a fake "photo_..." placeholder string.
+  // Surface a clear error so the rep can retry check-out without losing photo proof.
+  const detail =
+    lastUploadError instanceof Error
+      ? lastUploadError.message
+      : typeof lastUploadError === "object" &&
+        lastUploadError !== null &&
+        "message" in lastUploadError
+      ? String((lastUploadError as { message?: unknown }).message || "")
+      : "";
+
+  throw new Error(
+    detail
+      ? `Unable to upload evidence photo (${detail}). Please check your internet connection and tap Complete Check-Out again.`
+      : "Unable to upload evidence photo. Please check your internet connection and tap Complete Check-Out again."
+  );
 }
 
 export async function checkOutVisit(
@@ -855,6 +873,20 @@ export async function checkOutVisit(
     checkOutAt?: string;
   }
 ) {
+  const isAdminOverride = Boolean(input.adminStaffName);
+  const cleanPhotoPath = input.photoPath?.trim() || "";
+  const isPlaceholderPhoto = cleanPhotoPath.startsWith("photo_");
+
+  if (!isAdminOverride && (!cleanPhotoPath || isPlaceholderPhoto)) {
+    throw new Error(
+      "A verified evidence photo is required to complete check-out. Please capture or upload a photo and try again."
+    );
+  }
+  if (isPlaceholderPhoto) {
+    throw new Error(
+      "Evidence photo upload did not complete. Please retry uploading the photo."
+    );
+  }
   const checkOutIso = input.checkOutAt || new Date().toISOString();
 
   let formattedNotes = input.notes ? input.notes.trim() : "";

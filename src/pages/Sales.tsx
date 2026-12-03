@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabase";
 import {
   getSales,
   getSaleGroupKey,
+  getRelatedSaleItems,
   updateSale,
   deleteSale,
   type Sale,
@@ -149,6 +150,7 @@ export default function Sales() {
 
   // Reference lists for filter options
   const [outletsList, setOutletsList] = useState<InvoiceOutletInfo[]>([]);
+  const [allOutletsForInvoices, setAllOutletsForInvoices] = useState<InvoiceOutletInfo[]>([]);
   const [staffList, setStaffList] = useState<
     { id: string; name: string; role_key?: string; role_name?: string; region?: string }[]
   >([]);
@@ -219,41 +221,93 @@ export default function Sales() {
     [isAdmin, isOwnSaleRecord]
   );
 
-  // Edit Sale modal state (Admin can edit all; Staff can edit own sales with mandatory reason)
+  // Edit Sale modal state (unified single & multi-line transaction editor)
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
   const [editReasonError, setEditReasonError] = useState("");
-  const [editFormData, setEditFormData] = useState({
+  const [editFormData, setEditFormData] = useState<{
+    saleDate: string;
+    outlet: string;
+    items: {
+      id: string;
+      drinkType: string;
+      quantity: number;
+      unitType: number;
+      totalAmount: number;
+    }[];
+    amountPaid: number;
+    editReasonCategory: string;
+    editReasonText: string;
+    notes: string;
+  }>({
     saleDate: "",
     outlet: "",
-    drinkType: "",
-    quantity: 1,
-    unitType: 1,
-    totalAmount: 0,
+    items: [],
     amountPaid: 0,
     editReasonCategory: "Payment Settlement Update",
     editReasonText: "",
     notes: "",
   });
 
+  const editAggregateTotal = useMemo(
+    () => editFormData.items.reduce((sum, item) => sum + Number(item.totalAmount || 0), 0),
+    [editFormData.items]
+  );
+
   const handleOpenEditSale = (sale: Sale) => {
     if (!canUserEditSale(sale)) {
       alert("You can only edit sales transactions that you recorded yourself. Only Administrators can edit all users' sales records.");
       return;
     }
+    const related = getRelatedSaleItems(sale, sales);
+    const primary = related[0] || sale;
+    const totalPaid = related.reduce((sum, item) => sum + Number(item.amount_paid || 0), 0);
+
     setEditReasonError("");
-    setEditingSale(sale);
+    setEditingSale(primary);
     setEditFormData({
-      saleDate: sale.sale_date || new Date().toISOString().split("T")[0],
-      outlet: sale.outlet || "",
-      drinkType: sale.drink_type || "",
-      quantity: Number(sale.quantity || 1),
-      unitType: sale.unit_type === 2 ? 2 : 1,
-      totalAmount: Number(sale.total_amount || 0),
-      amountPaid: Number(sale.amount_paid || 0),
+      saleDate: primary.sale_date || new Date().toISOString().split("T")[0],
+      outlet: primary.outlet || "",
+      items: related.map((item) => ({
+        id: item.id,
+        drinkType: item.drink_type || "",
+        quantity: Math.max(1, Number(item.quantity || 1)),
+        unitType: item.unit_type === 2 ? 2 : 1,
+        totalAmount: Number(item.total_amount || 0),
+      })),
+      amountPaid: totalPaid,
       editReasonCategory: "Payment Settlement Update",
       editReasonText: "",
-      notes: sale.notes || "",
+      notes: primary.notes || "",
+    });
+  };
+
+  const handleUpdateEditLineItem = (
+    idx: number,
+    patch: Partial<{ drinkType: string; quantity: number; unitType: number; totalAmount: number }>
+  ) => {
+    setEditFormData((prev) => {
+      const prevAggregate = prev.items.reduce((s, it) => s + Number(it.totalAmount || 0), 0);
+      const wasFullyPaid = prevAggregate > 0 && prev.amountPaid === prevAggregate;
+
+      const nextItems = prev.items.map((item, i) => {
+        if (i !== idx) return item;
+        if (patch.quantity !== undefined && patch.totalAmount === undefined) {
+          const nextQty = Math.max(1, patch.quantity);
+          const prevUnitPrice = item.quantity > 0 ? item.totalAmount / item.quantity : 0;
+          const nextTotal =
+            prevUnitPrice > 0 ? Math.round(prevUnitPrice * nextQty) : item.totalAmount;
+          return { ...item, ...patch, quantity: nextQty, totalAmount: nextTotal };
+        }
+        return { ...item, ...patch };
+      });
+
+      const nextAggregate = nextItems.reduce((s, it) => s + Number(it.totalAmount || 0), 0);
+      return {
+        ...prev,
+        items: nextItems,
+        amountPaid: wasFullyPaid ? nextAggregate : prev.amountPaid,
+      };
     });
   };
 
@@ -267,17 +321,14 @@ export default function Sales() {
       return;
     }
 
+    if (editFormData.items.length === 0) {
+      setEditReasonError("At least one line item is required.");
+      return;
+    }
+
     setEditReasonError("");
     setIsSubmittingEdit(true);
     try {
-      const balance = Math.max(0, editFormData.totalAmount - editFormData.amountPaid);
-      const paymentStatus =
-        editFormData.amountPaid >= editFormData.totalAmount && editFormData.totalAmount > 0
-          ? 2
-          : editFormData.amountPaid > 0
-          ? 1
-          : 0;
-
       const editorName = staff?.name || "Staff Member";
       const editorBadge = isAdmin && !isOwnSaleRecord(editingSale) ? `${editorName} (Admin)` : editorName;
       const timestampLabel = new Date().toLocaleString("en-NG", {
@@ -292,43 +343,52 @@ export default function Sales() {
         ? `${baseNotes} | ${auditStamp}`
         : auditStamp;
 
-      await updateSale(editingSale.id, {
-        sale_date: editFormData.saleDate,
-        outlet: editFormData.outlet,
-        drink_type: editFormData.drinkType,
-        quantity: editFormData.quantity,
-        unit_type: editFormData.unitType,
-        total_amount: editFormData.totalAmount,
-        amount_paid: editFormData.amountPaid,
-        balance,
-        payment_status: paymentStatus,
-        notes: combinedNotes,
+      // Distribute combined amountPaid sequentially across all line items (mirrors createMultipleSales)
+      let remainingPaid = Math.max(0, editFormData.amountPaid);
+      const itemUpdates = editFormData.items.map((item) => {
+        const lineTotal = Math.max(0, Number(item.totalAmount || 0));
+        const itemPaid = Math.min(lineTotal, remainingPaid);
+        remainingPaid = Math.max(0, remainingPaid - itemPaid);
+        const itemBalance = Math.max(0, lineTotal - itemPaid);
+        const itemPaymentStatus =
+          itemPaid >= lineTotal && lineTotal > 0 ? 2 : itemPaid > 0 ? 1 : 0;
+
+        return {
+          id: item.id,
+          patch: {
+            sale_date: editFormData.saleDate,
+            outlet: editFormData.outlet,
+            drink_type: item.drinkType.trim(),
+            quantity: Math.max(1, Number(item.quantity || 1)),
+            unit_type: item.unitType === 2 ? 2 : 1,
+            total_amount: lineTotal,
+            amount_paid: itemPaid,
+            balance: itemBalance,
+            payment_status: itemPaymentStatus,
+            notes: combinedNotes,
+          },
+        };
       });
 
+      await Promise.all(itemUpdates.map((u) => updateSale(u.id, u.patch)));
+
+      const patchMap = new Map(itemUpdates.map((u) => [u.id, u.patch]));
       setSales((prev) =>
-        prev.map((s) =>
-          s.id === editingSale.id
-            ? {
-                ...s,
-                sale_date: editFormData.saleDate,
-                outlet: editFormData.outlet,
-                drink_type: editFormData.drinkType,
-                quantity: editFormData.quantity,
-                unit_type: editFormData.unitType,
-                total_amount: editFormData.totalAmount,
-                amount_paid: editFormData.amountPaid,
-                balance,
-                payment_status: paymentStatus,
-                notes: combinedNotes,
-              }
-            : s
-        )
+        prev.map((s) => {
+          const patch = patchMap.get(s.id);
+          return patch ? { ...s, ...patch } : s;
+        })
       );
 
-      const refLabel = editingSale.reference || editingSale.transaction_id || editingSale.id;
+      const refLabel = getSaleGroupKey(editingSale) || editingSale.id;
+      const itemsSummary =
+        editFormData.items.length === 1
+          ? editFormData.items[0].drinkType
+          : `${editFormData.items.length} items`;
+
       addNotification({
         title: `✏️ Sale Updated (${refLabel})`,
-        message: `${editorBadge} updated ${editFormData.outlet} (${editFormData.drinkType}). Reason: ${editFormData.editReasonCategory} — ${cleanReason}`,
+        message: `${editorBadge} updated ${editFormData.outlet} (${itemsSummary}). Reason: ${editFormData.editReasonCategory} — ${cleanReason}`,
         type: "sale",
         priority: isAdmin ? "normal" : "high",
         sender: editorName,
@@ -341,7 +401,7 @@ export default function Sales() {
       });
 
       setNewSaleSuccess(
-        `Sale record ${refLabel} updated successfully (Reason logged: ${editFormData.editReasonCategory}).`
+        `Sale record ${refLabel} (${itemsSummary}) updated successfully (Reason logged: ${editFormData.editReasonCategory}).`
       );
       setTimeout(() => setNewSaleSuccess(""), 6000);
       setEditingSale(null);
@@ -384,20 +444,20 @@ export default function Sales() {
 
     void getOutlets()
       .then((data) => {
+        const toInvoiceOutlet = (o: (typeof data)[number]): InvoiceOutletInfo => ({
+          id: o.id,
+          name: o.name,
+          address: o.address,
+          lga: o.lga,
+          region_id: o.region_id,
+          state: o.state,
+          contact_person_name: o.contact_person_name,
+          contact_person_phone: o.contact_person_phone,
+          contact_person_email: o.contact_person_email,
+        });
+        setAllOutletsForInvoices(data.map(toInvoiceOutlet));
         const scopedOutlets = filterOutletsByScope(data, userScope);
-        setOutletsList(
-          scopedOutlets.map((o) => ({
-            id: o.id,
-            name: o.name,
-            address: o.address,
-            lga: o.lga,
-            region_id: o.region_id,
-            state: o.state,
-            contact_person_name: o.contact_person_name,
-            contact_person_phone: o.contact_person_phone,
-            contact_person_email: o.contact_person_email,
-          }))
-        );
+        setOutletsList(scopedOutlets.map(toInvoiceOutlet));
       })
       .catch((err) => {
         console.warn("Could not load outlets reference for filters:", err);
@@ -2187,7 +2247,7 @@ export default function Sales() {
                                 <span>{sentInfo ? "Emailed" : "Email"}</span>
                               </button>
 
-                              {!isMulti && canUserEditSale(sale) && (
+                              {canUserEditSale(sale) && (
                                 <button
                                   type="button"
                                   onClick={() => handleOpenEditSale(sale)}
@@ -2205,7 +2265,9 @@ export default function Sales() {
                                     fontWeight: 600,
                                   }}
                                   title={
-                                    isAdmin && !isOwnSaleRecord(sale)
+                                    isMulti
+                                      ? `Edit all ${group.items.length} items in this sale together`
+                                      : isAdmin && !isOwnSaleRecord(sale)
                                       ? `Edit ${sale.staff || "staff"}'s sale record (Admin)`
                                       : "Update your sales record (Reason required)"
                                   }
@@ -2406,9 +2468,10 @@ export default function Sales() {
       {/* ── 6. TRANSACTION INVOICE / RECEIPT MODAL DRAWER ── */}
       {selectedSaleDetail && (
         <PenEdgeInvoiceModal
+          key={selectedSaleDetail.id}
           sale={selectedSaleDetail}
           allSales={sales}
-          outletsList={outletsList}
+          outletsList={allOutletsForInvoices.length > 0 ? allOutletsForInvoices : outletsList}
           isAdmin={isAdmin}
           canEditSale={canUserEditSale(selectedSaleDetail)}
           onClose={() => setSelectedSaleDetail(null)}
@@ -2421,9 +2484,10 @@ export default function Sales() {
       {/* ── 6.2. EMAIL SALES INVOICE MODAL ── */}
       {emailingSale && (
         <EmailInvoiceModal
+          key={emailingSale.id}
           sale={emailingSale}
           allSales={sales}
-          outletsList={outletsList}
+          outletsList={allOutletsForInvoices.length > 0 ? allOutletsForInvoices : outletsList}
           senderName={staff?.name}
           senderEmail={staff?.email}
           isAdmin={isAdmin}
@@ -2534,7 +2598,8 @@ export default function Sales() {
                     </span>
                   </div>
                   <p style={{ margin: "3px 0 0", fontSize: 12, color: "#a7f3d0", fontFamily: "monospace" }}>
-                    Ref: {editingSale.reference || editingSale.transaction_id || editingSale.id}
+                    Ref: {getSaleGroupKey(editingSale) || editingSale.id}
+                    {editFormData.items.length > 1 ? ` • ${editFormData.items.length} Line Items` : ""}
                     {editingSale.staff ? ` • Recorded by: ${editingSale.staff}` : ""}
                   </p>
                 </div>
@@ -2664,42 +2729,191 @@ export default function Sales() {
                   </div>
                 </div>
 
-                {/* Row 2: Beverage Product Name */}
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: "#334155",
-                      marginBottom: 6,
-                    }}
-                  >
-                    Beverage Product Name *
-                  </label>
-                  <input
-                    type="text"
-                    value={editFormData.drinkType}
-                    onChange={(e) =>
-                      setEditFormData((prev) => ({ ...prev, drinkType: e.target.value }))
-                    }
-                    placeholder="e.g. Fercullen Single Malt"
-                    required
-                    style={{
-                      width: "100%",
-                      height: 40,
-                      padding: "0 12px",
-                      borderRadius: 9,
-                      border: "1px solid #cbd5e1",
-                      fontSize: 13.5,
-                      color: "#0f172a",
-                      background: "#ffffff",
-                      boxSizing: "border-box",
-                    }}
-                  />
+                {/* Row 2 & 3: Beverage Line Items Basket (Single or Multi-Item Unified) */}
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <label style={{ fontSize: 12, fontWeight: 700, color: "#334155" }}>
+                      Beverage Line Items ({editFormData.items.length}) *
+                    </label>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: "#065f46" }}>
+                      Order Total: ₦{editAggregateTotal.toLocaleString()}
+                    </span>
+                  </div>
+
+                  {editFormData.items.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        padding: "12px",
+                        borderRadius: 10,
+                        background: "#f8fafc",
+                        border: "1px solid #e2e8f0",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                      }}
+                    >
+                      {editFormData.items.length > 1 && (
+                        <div style={{ fontSize: 11, fontWeight: 800, color: "#075544", textTransform: "uppercase" }}>
+                          Item #{idx + 1}
+                        </div>
+                      )}
+
+                      <div>
+                        <label
+                          style={{
+                            display: "block",
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: "#475569",
+                            marginBottom: 4,
+                          }}
+                        >
+                          Beverage Product Name *
+                        </label>
+                        <input
+                          type="text"
+                          value={item.drinkType}
+                          onChange={(e) =>
+                            handleUpdateEditLineItem(idx, { drinkType: e.target.value })
+                          }
+                          placeholder="e.g. Fercullen Single Malt"
+                          required
+                          style={{
+                            width: "100%",
+                            height: 38,
+                            padding: "0 11px",
+                            borderRadius: 8,
+                            border: "1px solid #cbd5e1",
+                            fontSize: 13,
+                            color: "#0f172a",
+                            background: "#ffffff",
+                            boxSizing: "border-box",
+                          }}
+                        />
+                      </div>
+
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "1fr 1fr 1.2fr",
+                          gap: 10,
+                        }}
+                      >
+                        <div>
+                          <label
+                            style={{
+                              display: "block",
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: "#475569",
+                              marginBottom: 4,
+                            }}
+                          >
+                            Quantity *
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={item.quantity}
+                            onChange={(e) =>
+                              handleUpdateEditLineItem(idx, {
+                                quantity: Math.max(1, parseInt(e.target.value) || 1),
+                              })
+                            }
+                            required
+                            style={{
+                              width: "100%",
+                              height: 38,
+                              padding: "0 10px",
+                              borderRadius: 8,
+                              border: "1px solid #cbd5e1",
+                              fontSize: 13,
+                              color: "#0f172a",
+                              background: "#ffffff",
+                              boxSizing: "border-box",
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            style={{
+                              display: "block",
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: "#475569",
+                              marginBottom: 4,
+                            }}
+                          >
+                            Unit Type *
+                          </label>
+                          <select
+                            value={item.unitType}
+                            onChange={(e) =>
+                              handleUpdateEditLineItem(idx, {
+                                unitType: parseInt(e.target.value) || 1,
+                              })
+                            }
+                            style={{
+                              width: "100%",
+                              height: 38,
+                              padding: "0 10px",
+                              borderRadius: 8,
+                              border: "1px solid #cbd5e1",
+                              fontSize: 13,
+                              color: "#0f172a",
+                              background: "#ffffff",
+                              boxSizing: "border-box",
+                            }}
+                          >
+                            <option value={1}>Bottles</option>
+                            <option value={2}>Cases</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label
+                            style={{
+                              display: "block",
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: "#475569",
+                              marginBottom: 4,
+                            }}
+                          >
+                            Line Total (₦) *
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={item.totalAmount}
+                            onChange={(e) =>
+                              handleUpdateEditLineItem(idx, {
+                                totalAmount: Math.max(0, parseFloat(e.target.value) || 0),
+                              })
+                            }
+                            required
+                            style={{
+                              width: "100%",
+                              height: 38,
+                              padding: "0 10px",
+                              borderRadius: 8,
+                              border: "1px solid #cbd5e1",
+                              fontSize: 13,
+                              fontWeight: 700,
+                              color: "#0f172a",
+                              background: "#ffffff",
+                              boxSizing: "border-box",
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
 
-                {/* Row 3: Quantity & Unit Type */}
+                {/* Row 4: Combined Order Total & Amount Paid + Quick Settlement Shortcuts */}
                 <div
                   style={{
                     display: "grid",
@@ -2717,126 +2931,26 @@ export default function Sales() {
                         marginBottom: 6,
                       }}
                     >
-                      Quantity *
+                      Combined Order Total (₦)
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={editFormData.quantity}
-                      onChange={(e) => {
-                        const nextQty = Math.max(1, parseInt(e.target.value) || 1);
-                        setEditFormData((prev) => {
-                          const prevUnitPrice =
-                            prev.quantity > 0 ? prev.totalAmount / prev.quantity : 0;
-                          const nextTotal =
-                            prevUnitPrice > 0
-                              ? Math.round(prevUnitPrice * nextQty)
-                              : prev.totalAmount;
-                          return {
-                            ...prev,
-                            quantity: nextQty,
-                            totalAmount: nextTotal,
-                            amountPaid:
-                              prev.amountPaid === prev.totalAmount ? nextTotal : prev.amountPaid,
-                          };
-                        });
-                      }}
-                      required
+                    <div
                       style={{
                         width: "100%",
                         height: 40,
                         padding: "0 12px",
                         borderRadius: 9,
-                        border: "1px solid #cbd5e1",
-                        fontSize: 13.5,
-                        color: "#0f172a",
-                        background: "#ffffff",
+                        border: "1px solid #e2e8f0",
+                        fontSize: 14,
+                        fontWeight: 800,
+                        color: "#064e3b",
+                        background: "#f8fafc",
                         boxSizing: "border-box",
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      style={{
-                        display: "block",
-                        fontSize: 12,
-                        fontWeight: 700,
-                        color: "#334155",
-                        marginBottom: 6,
+                        display: "flex",
+                        alignItems: "center",
                       }}
                     >
-                      Unit Type *
-                    </label>
-                    <select
-                      value={editFormData.unitType}
-                      onChange={(e) =>
-                        setEditFormData((prev) => ({
-                          ...prev,
-                          unitType: parseInt(e.target.value) || 1,
-                        }))
-                      }
-                      style={{
-                        width: "100%",
-                        height: 40,
-                        padding: "0 12px",
-                        borderRadius: 9,
-                        border: "1px solid #cbd5e1",
-                        fontSize: 13.5,
-                        color: "#0f172a",
-                        background: "#ffffff",
-                        boxSizing: "border-box",
-                      }}
-                    >
-                      <option value={1}>Bottles</option>
-                      <option value={2}>Cases</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Row 4: Total Amount & Amount Paid + Quick Settlement Shortcuts */}
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gap: 14,
-                  }}
-                >
-                  <div>
-                    <label
-                      style={{
-                        display: "block",
-                        fontSize: 12,
-                        fontWeight: 700,
-                        color: "#334155",
-                        marginBottom: 6,
-                      }}
-                    >
-                      Total Amount (₦) *
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={editFormData.totalAmount}
-                      onChange={(e) =>
-                        setEditFormData((prev) => ({
-                          ...prev,
-                          totalAmount: Math.max(0, parseFloat(e.target.value) || 0),
-                        }))
-                      }
-                      required
-                      style={{
-                        width: "100%",
-                        height: 40,
-                        padding: "0 12px",
-                        borderRadius: 9,
-                        border: "1px solid #cbd5e1",
-                        fontSize: 13.5,
-                        fontWeight: 700,
-                        color: "#0f172a",
-                        background: "#ffffff",
-                        boxSizing: "border-box",
-                      }}
-                    />
+                      ₦{editAggregateTotal.toLocaleString()}
+                    </div>
                   </div>
                   <div>
                     <div
@@ -2862,7 +2976,7 @@ export default function Sales() {
                           onClick={() =>
                             setEditFormData((prev) => ({
                               ...prev,
-                              amountPaid: prev.totalAmount,
+                              amountPaid: editAggregateTotal,
                             }))
                           }
                           style={{
@@ -2875,7 +2989,7 @@ export default function Sales() {
                             color: "#065f46",
                             cursor: "pointer",
                           }}
-                          title="Mark as Paid in Full"
+                          title="Mark entire order as Paid in Full"
                         >
                           100% Paid
                         </button>
@@ -2897,7 +3011,7 @@ export default function Sales() {
                             color: "#991b1b",
                             cursor: "pointer",
                           }}
-                          title="Mark as Unpaid Credit"
+                          title="Mark entire order as Unpaid Credit"
                         >
                           Credit (₦0)
                         </button>
@@ -2934,15 +3048,15 @@ export default function Sales() {
                 <div
                   style={{
                     background:
-                      editFormData.amountPaid >= editFormData.totalAmount &&
-                      editFormData.totalAmount > 0
+                      editFormData.amountPaid >= editAggregateTotal &&
+                      editAggregateTotal > 0
                         ? "#f0fdf4"
                         : editFormData.amountPaid > 0
                         ? "#fffbeb"
                         : "#fef2f2",
                     border: `1px solid ${
-                      editFormData.amountPaid >= editFormData.totalAmount &&
-                      editFormData.totalAmount > 0
+                      editFormData.amountPaid >= editAggregateTotal &&
+                      editAggregateTotal > 0
                         ? "#bbf7d0"
                         : editFormData.amountPaid > 0
                         ? "#fde68a"
@@ -2966,7 +3080,7 @@ export default function Sales() {
                       ₦
                       {Math.max(
                         0,
-                        editFormData.totalAmount - editFormData.amountPaid
+                        editAggregateTotal - editFormData.amountPaid
                       ).toLocaleString()}
                     </strong>
                   </div>
@@ -2980,16 +3094,16 @@ export default function Sales() {
                         fontSize: 12.5,
                         textTransform: "uppercase",
                         color:
-                          editFormData.amountPaid >= editFormData.totalAmount &&
-                          editFormData.totalAmount > 0
+                          editFormData.amountPaid >= editAggregateTotal &&
+                          editAggregateTotal > 0
                             ? "#15803d"
                             : editFormData.amountPaid > 0
                             ? "#b45309"
                             : "#b91c1c",
                       }}
                     >
-                      {editFormData.amountPaid >= editFormData.totalAmount &&
-                      editFormData.totalAmount > 0
+                      {editFormData.amountPaid >= editAggregateTotal &&
+                      editAggregateTotal > 0
                         ? "✓ Paid in Full"
                         : editFormData.amountPaid > 0
                         ? "◐ Partially Paid"

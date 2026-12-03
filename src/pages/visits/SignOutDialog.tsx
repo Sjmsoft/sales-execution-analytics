@@ -126,12 +126,10 @@ export function SignOutDialog({
     try {
       let photoPath: string | undefined;
       if (photo) {
-        try {
-          photoPath = await uploadVisitSignOutPhoto(activeVisit.id, photo);
-        } catch (photoErr) {
-          console.warn("SignOutDialog photo notice, proceeding with checkout:", photoErr);
-          photoPath = `photo_${Date.now()}`;
-        }
+        photoPath = await uploadVisitSignOutPhoto(activeVisit.id, photo);
+      } else if (requiresPhoto) {
+        setError("Please capture or upload an evidence photo before signing out.");
+        return;
       }
 
       const checkedOutVisit = await checkOutVisit(activeVisit.id, {

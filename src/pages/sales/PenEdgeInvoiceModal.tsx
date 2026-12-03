@@ -6,6 +6,7 @@ import {
   getSaleGroupKey,
   type Sale,
 } from "../../services/salesService";
+import { sanitizePhoneNumber } from "../../services/referenceService";
 import {
   formatCompanyAddressLines,
   getCachedCompanyDetails,
@@ -667,13 +668,19 @@ export function PenEdgeInvoiceModal({
 
   // Resolve matching outlet details dynamically from outlets directory
   const matchedOutlet = useMemo(() => {
+    const normalizeName = (val?: string | null) =>
+      (val || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, " ")
+        .replace(/,+$/, "");
     const targetId = (sale.outlet_id || "").trim().toLowerCase();
-    const targetName = (sale.outlet || "").trim().toLowerCase();
+    const targetName = normalizeName(sale.outlet);
     return (
       outletsList.find(
         (o) =>
           (targetId && o.id.trim().toLowerCase() === targetId) ||
-          (targetName && o.name.trim().toLowerCase() === targetName)
+          (targetName && normalizeName(o.name) === targetName)
       ) || null
     );
   }, [outletsList, sale.outlet, sale.outlet_id]);
@@ -701,10 +708,13 @@ export function PenEdgeInvoiceModal({
       sale.outlet_region ||
       matchedOutlet?.region_id ||
       "";
-    const phone = matchedOutlet?.contact_person_phone?.trim() || "";
     const locPart = [lga, stateOrRegion].filter(Boolean).join(", ");
-    return [locPart, phone].filter(Boolean).join(" ") || "Nigeria";
+    return locPart || "Nigeria";
   }, [matchedOutlet, sale.outlet_state, sale.outlet_region]);
+
+  const initialRecipientPhone = useMemo(() => {
+    return sanitizePhoneNumber(matchedOutlet?.contact_person_phone) || "";
+  }, [matchedOutlet]);
 
   // Gather all line items belonging to this transaction / invoice
   const relatedSales = useMemo(
@@ -741,11 +751,30 @@ export function PenEdgeInvoiceModal({
   );
   const [recipientLine1, setRecipientLine1] = useState(initialRecipientLine1);
   const [recipientLine2, setRecipientLine2] = useState(initialRecipientLine2);
+  const [recipientPhone, setRecipientPhone] = useState(initialRecipientPhone);
   const [lineItems, setLineItems] = useState<InvoiceLineItem[]>(initialItems);
   const [bankName, setBankName] = useState("FCMB");
   const [accountName, setAccountName] = useState("Pen Edge Limited Account");
   const [accountNumber, setAccountNumber] = useState("2004372872");
   const [isCustomizing, setIsCustomizing] = useState(false);
+  const hasCustomizedRecipientRef = useRef(false);
+
+  // Keep recipient address & phone in sync if outletsList finishes loading
+  // asynchronously after the modal mounts (unless Admin manually edited them).
+  useEffect(() => {
+    if (!hasCustomizedRecipientRef.current) {
+      setRecipientLine1(initialRecipientLine1);
+      setRecipientLine2(initialRecipientLine2);
+      setRecipientPhone(initialRecipientPhone);
+    }
+  }, [initialRecipientLine1, initialRecipientLine2, initialRecipientPhone]);
+
+  // Keep line items synced when relatedSales updates (unless Admin is customizing)
+  useEffect(() => {
+    if (!isCustomizing) {
+      setLineItems(initialItems);
+    }
+  }, [initialItems, isCustomizing]);
 
   // Strictly enforce that only Administrators can enter customization mode
   const canCustomize = Boolean(isAdmin && isCustomizing);
@@ -997,21 +1026,38 @@ export function PenEdgeInvoiceModal({
                       type="text"
                       className="pe-edit-input"
                       value={recipientLine1}
-                      onChange={(e) => setRecipientLine1(e.target.value)}
+                      onChange={(e) => {
+                        hasCustomizedRecipientRef.current = true;
+                        setRecipientLine1(e.target.value);
+                      }}
                       placeholder="Outlet Name, Street Address"
                     />
                     <input
                       type="text"
                       className="pe-edit-input"
                       value={recipientLine2}
-                      onChange={(e) => setRecipientLine2(e.target.value)}
-                      placeholder="City / State & Phone Number"
+                      onChange={(e) => {
+                        hasCustomizedRecipientRef.current = true;
+                        setRecipientLine2(e.target.value);
+                      }}
+                      placeholder="City / State"
+                    />
+                    <input
+                      type="text"
+                      className="pe-edit-input"
+                      value={recipientPhone}
+                      onChange={(e) => {
+                        hasCustomizedRecipientRef.current = true;
+                        setRecipientPhone(e.target.value);
+                      }}
+                      placeholder="Phone Number (Optional)"
                     />
                   </div>
                 ) : (
                   <div className="pe-invoice-to-lines">
                     <div>{recipientLine1}</div>
                     <div>{recipientLine2}</div>
+                    {recipientPhone.trim() && <div>{recipientPhone.trim()}</div>}
                   </div>
                 )}
               </div>

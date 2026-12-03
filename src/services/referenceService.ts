@@ -200,10 +200,30 @@ export async function getOutlets(): Promise<Outlet[]> {
   const localList = getLocalOutlets();
 
   try {
-    const { data, error } = await supabase
-      .from("outlets")
-      .select("*")
-      .order("name");
+    const pageSize = 1000;
+    const allRemoteRows: any[] = [];
+    let from = 0;
+    let fetchError: any = null;
+
+    while (true) {
+      const { data: pageData, error } = await supabase
+        .from("outlets")
+        .select("*")
+        .order("name")
+        .range(from, from + pageSize - 1);
+
+      if (error) {
+        fetchError = error;
+        break;
+      }
+      if (!pageData || pageData.length === 0) break;
+      allRemoteRows.push(...pageData);
+      if (pageData.length < pageSize) break;
+      from += pageSize;
+    }
+
+    const data = fetchError ? null : allRemoteRows;
+    const error = fetchError;
 
     if (error) {
       console.warn("Supabase fetch outlets error:", error);
@@ -435,12 +455,59 @@ function normalizeRemoteOutlet(o: any, local?: Outlet): Outlet {
     ? canonicalizeRegionName(chosenRegion) || chosenRegion
     : null;
 
+  const rawPhone =
+    o.contact_person_phone ?? o.phone ?? o.contact_phone ?? o.telephone ?? null;
+
   return {
     ...o,
+    contact_person_phone: sanitizePhoneNumber(rawPhone),
     visit_remarks: cleanRemarks,
     region_id: canonicalRegion,
     outlet_type: o.outlet_type ?? 1,
   };
+}
+
+/**
+ * Sanitizes phone numbers imported from Excel/CSV/Supabase:
+ * - Expands full-precision scientific notation (e.g. "2.348141234567E+12" -> "+2348141234567")
+ * - Strips trailing ".0" float artifacts (e.g. "2348031234567.0" -> "+2348031234567")
+ * - Drops Excel-truncated scientific notation where digits were permanently lost
+ *   (e.g. "2.34814E+12") so corrupted strings never appear on invoices or tel: links.
+ */
+export function sanitizePhoneNumber(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed || /^(null|undefined|n\/a|none|-+)$/i.test(trimmed)) return null;
+
+  // Handle scientific notation (e.g. 2.34814E+12 or 2.348141234567E+12)
+  const sciMatch = trimmed.match(/^([+-]?\d+(?:\.\d+)?)[eE]([+-]?\d+)$/);
+  if (sciMatch) {
+    const mantissaDigits = sciMatch[1].replace(/[+-]/g, "").replace(".", "");
+    const exp = parseInt(sciMatch[2], 10);
+    const expectedDigits = exp + 1;
+
+    // If Excel truncated 3+ trailing digits (e.g. 6 sig figs for a 13-digit phone), the number is corrupted
+    if (!Number.isFinite(exp) || exp < 6 || expectedDigits - mantissaDigits.length >= 3) {
+      return null;
+    }
+
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    const digits = Math.round(num).toFixed(0);
+    if (digits.startsWith("234") && digits.length >= 12) return `+${digits}`;
+    if (digits.length === 10 && /^[789]/.test(digits)) return `0${digits}`;
+    return digits;
+  }
+
+  // Handle float ".0" suffix from numeric imports (e.g. "2348031234567.0")
+  if (/^\d{10,15}\.0+$/.test(trimmed)) {
+    const digits = trimmed.split(".")[0];
+    if (digits.startsWith("234") && digits.length >= 12) return `+${digits}`;
+    if (digits.length === 10 && /^[789]/.test(digits)) return `0${digits}`;
+    return digits;
+  }
+
+  return trimmed;
 }
 
 export function toIntegerOutletType(val: unknown): number {
@@ -622,7 +689,7 @@ function buildOutletPayload(input: CreateOutletInput): Record<string, unknown> {
     registrationaccuracymeters: input.accuracy,
     registration_location_captured_on: input.capturedOn,
     contact_person_name: input.contactName.trim() || null,
-    contact_person_phone: input.contactPhone.trim() || null,
+    contact_person_phone: sanitizePhoneNumber(input.contactPhone),
     contact_person_email: input.contactEmail.trim() || null,
     assigned_manager: input.assignedManager || null,
     visit_remarks: input.remarks.trim() || null,

@@ -29,6 +29,7 @@ import { addNotification } from "../services/notificationService";
 import { useUserLocation, type UserLiveLocation } from "../hooks/useUserLocation";
 import { getOutlets, type Outlet } from "../services/referenceService";
 import {
+  ActiveVisitExistsError,
   createVisit,
   getActiveVisit,
   getAllActiveVisits,
@@ -401,7 +402,13 @@ export default function CheckIn() {
   const { staff, role } = useAuth();
   const roleKey = (role?.key || staff?.user_roles?.key || staff?.assigned_role || "").toLowerCase().trim();
   const roleNameLower = (role?.name || staff?.user_roles?.name || "").toLowerCase();
-  const isBA = roleKey === "brand_ambassador" || roleKey === "ba" || roleKey === "vsr";
+  const isBA = roleKey === "brand_ambassador" || roleKey === "ba";
+  const isVsr =
+    roleKey === "vsr" ||
+    roleKey === "van_sales_rep" ||
+    roleKey === "van_sales_representative" ||
+    roleNameLower.includes("van sales") ||
+    roleNameLower === "vsr";
   const isTmOrRsm =
     roleKey === "sales_executive" ||
     roleKey === "tm" ||
@@ -411,6 +418,7 @@ export default function CheckIn() {
     roleNameLower.includes("trade manager") ||
     roleNameLower.includes("sales executive") ||
     roleNameLower.includes("regional sales manager");
+  const isOutletVisitOnly = isTmOrRsm || isVsr;
 
   const {
     userLocation,
@@ -436,12 +444,12 @@ export default function CheckIn() {
 
   // Form Mode: "attendance" (Daily Work Shift) vs "outlet" (Store Visit)
   const [selectedVisitType, setSelectedVisitType] = useState<VisitType>(
-    isBA ? "attendance" : isTmOrRsm || isOutletRoute ? "outlet" : "attendance"
+    isBA ? "attendance" : isOutletVisitOnly || isOutletRoute ? "outlet" : "attendance"
   );
 
   // Sync mode with route changes & enforce role-dedicated check-in modes:
-  // - BA / VSR: Daily Attendance only
-  // - Trade Manager (TM) / Regional Sales Manager (RSM): Outlet Trade Visit only
+  // - BA: Daily Attendance only
+  // - Trade Manager (TM) / Regional Sales Manager (RSM) / Van Sales Rep (VSR): Outlet Trade Visit only
   useEffect(() => {
     if (isBA) {
       if (selectedVisitType !== "attendance") {
@@ -449,7 +457,7 @@ export default function CheckIn() {
       }
       return;
     }
-    if (isTmOrRsm) {
+    if (isOutletVisitOnly) {
       if (selectedVisitType !== "outlet") {
         setSelectedVisitType("outlet");
       }
@@ -460,7 +468,7 @@ export default function CheckIn() {
     } else if (location.pathname === "/attendance" || location.pathname === "/check-in") {
       setSelectedVisitType("attendance");
     }
-  }, [isBA, isTmOrRsm, isOutletRoute, location.pathname, selectedVisitType]);
+  }, [isBA, isOutletVisitOnly, isOutletRoute, location.pathname, selectedVisitType]);
 
   // Session state
   const [pageStatus, setPageStatus] = useState<PageStatus>("loading");
@@ -654,10 +662,10 @@ export default function CheckIn() {
             longitude: cachedCoords.longitude ?? 3.3792,
             accuracy: cachedCoords.accuracy ?? 10,
             distanceMeters: cachedCoords.distanceMeters ?? 0,
-            visitType: isTmOrRsm ? "outlet" : active.type,
+            visitType: isOutletVisitOnly ? "outlet" : active.type,
             outcome: active.outcome,
           });
-          setSelectedVisitType(isTmOrRsm ? "outlet" : active.type);
+          setSelectedVisitType(isOutletVisitOnly ? "outlet" : active.type);
           setElapsed(Math.floor((Date.now() - new Date(active.checkInAt).getTime()) / 1000));
           setPageStatus("checked-in");
         } else {
@@ -919,7 +927,7 @@ export default function CheckIn() {
 
       const effectiveVisitType: VisitType = isBA
         ? "attendance"
-        : isTmOrRsm
+        : isOutletVisitOnly
         ? "outlet"
         : selectedVisitType;
 
@@ -982,6 +990,24 @@ export default function CheckIn() {
         category: effectiveVisitType === "attendance" ? "ATTENDANCE" : "VISIT",
       });
     } catch (err: unknown) {
+      if (err instanceof ActiveVisitExistsError) {
+        const active = err.activeVisit;
+        setCheckInState({
+          visitId: active.id,
+          outletName: active.outlet,
+          checkInTime: active.checkInAt,
+          checkOutTime: null,
+          visitType: isOutletVisitOnly ? "outlet" : active.type,
+          outcome: active.outcome,
+        });
+        setSelectedVisitType(isOutletVisitOnly ? "outlet" : active.type);
+        setElapsed(
+          Math.max(0, Math.floor((Date.now() - new Date(active.checkInAt).getTime()) / 1000))
+        );
+        setPageStatus("checked-in");
+        setActionError(err.message);
+        return;
+      }
       setPageStatus("idle");
       setActionError(toErrorMessage(err, "Unable to complete check-in. Please try again."));
     }
@@ -1005,15 +1031,7 @@ export default function CheckIn() {
     setActionError("");
 
     try {
-      let photoPath: string | undefined;
-      if (checkoutPhoto) {
-        try {
-          photoPath = await uploadVisitSignOutPhoto(checkInState.visitId, checkoutPhoto);
-        } catch (photoErr) {
-          console.warn("Photo upload notice, proceeding with checkout:", photoErr);
-          photoPath = `photo_${Date.now()}`;
-        }
-      }
+      const photoPath = await uploadVisitSignOutPhoto(checkInState.visitId, checkoutPhoto);
 
       const checkOutIso = new Date().toISOString();
       await checkOutVisit(checkInState.visitId, {
@@ -1096,7 +1114,7 @@ export default function CheckIn() {
                 <h1 className="checkin-hero-heading">
                   {isBA
                     ? "Daily Attendance Check-In"
-                    : isTmOrRsm
+                    : isOutletVisitOnly
                     ? "Outlet Trade Visit Check-In"
                     : "Field Check-In & Attendance"}
                 </h1>
@@ -1107,7 +1125,7 @@ export default function CheckIn() {
               <p className="checkin-hero-subtitle">
                 {isBA
                   ? "Daily work-shift attendance and duty station check-in with verified GPS perimeter authentication."
-                  : isTmOrRsm
+                  : isOutletVisitOnly
                   ? "Retail outlet trade visit check-in station with real-time GPS perimeter verification."
                   : "Unified work-shift attendance & trade outlet check-in station with real-time GPS perimeter verification."}
               </p>
@@ -1530,13 +1548,13 @@ export default function CheckIn() {
               <span>
                 {isBA
                   ? "1. Check-In Category: Daily Attendance (Shift)"
-                  : isTmOrRsm
+                  : isOutletVisitOnly
                   ? "1. Check-In Category: Outlet Trade Visit"
                   : "1. Select Check-In Category"}
               </span>
             </div>
-            <div className={`checkin-category-grid ${isBA || isTmOrRsm ? "single-category" : ""}`}>
-              {!isTmOrRsm && (
+            <div className={`checkin-category-grid ${isBA || isOutletVisitOnly ? "single-category" : ""}`}>
+              {!isOutletVisitOnly && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1577,7 +1595,11 @@ export default function CheckIn() {
                         <Store size={22} />
                       </div>
                       <span className="checkin-category-badge">
-                        {isTmOrRsm ? "TM / RSM Trade Visit" : "Customer Visit"}
+                        {isVsr
+                          ? "VSR Trade Visit"
+                          : isTmOrRsm
+                          ? "TM / RSM Trade Visit"
+                          : "Customer Visit"}
                       </span>
                     </div>
                     <h4 className="checkin-category-title">Outlet Trade Visit</h4>
@@ -2420,12 +2442,20 @@ export default function CheckIn() {
                 type="button"
                 className="checkin-summary-history-btn"
                 onClick={() => {
+                  const targetUrl =
+                    completedShiftSummary.visitType === "outlet"
+                      ? "/visits"
+                      : "/visits?tab=attendance";
                   setCompletedShiftSummary(null);
-                  navigate("/visits?tab=attendance");
+                  navigate(targetUrl);
                 }}
               >
                 <History size={16} />
-                <span>View Attendance Log</span>
+                <span>
+                  {completedShiftSummary.visitType === "outlet"
+                    ? "View Outlet Visits"
+                    : "View Attendance Log"}
+                </span>
               </button>
 
               <button

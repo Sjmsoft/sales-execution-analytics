@@ -232,6 +232,13 @@ export async function generateInvoiceReceiptPdf(
     ctx.fillText(l, padX, curY);
     curY += 34;
   }
+  if (invoice.outletPhone && invoice.outletPhone.trim()) {
+    const phoneLines = wrapCanvasText(ctx, invoice.outletPhone.trim(), 840);
+    for (const l of phoneLines) {
+      ctx.fillText(l, padX, curY);
+      curY += 34;
+    }
+  }
 
   // 3. Invoice# & Date Block (Right-aligned)
   curY += 22;

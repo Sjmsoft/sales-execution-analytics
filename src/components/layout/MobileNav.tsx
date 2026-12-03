@@ -81,6 +81,10 @@ export default function MobileNav({
   const isAdmin = isAdminRole(staff, role);
   const isExecutive = isExecutiveRole(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
+  const isVsr =
+    roleKey === "vsr" ||
+    roleKey === "van_sales_rep" ||
+    roleKey === "van_sales_representative";
   const isAttendanceExcluded =
     roleKey === "regional_sales_manager" ||
     roleKey === "rsm" ||
@@ -98,7 +102,16 @@ export default function MobileNav({
           ...(isExecutive ? [{ label: "Dashboard", path: "/", icon: LayoutDashboard, badge: "Home" }] : []),
           { label: "Messages & Calls", path: "/messages", icon: MessageSquare, badge: unreadMsgCount > 0 ? `${unreadMsgCount} new` : "Live" },
           { label: "Notifications Hub", path: "/notifications", icon: Bell, badge: unreadNotifCount > 0 ? `${unreadNotifCount}` : null },
-          { label: isBA ? "Daily Attendance" : "Check-In & Attendance", path: "/check-in", icon: ClipboardCheck, badge: "GPS" },
+          {
+            label: isVsr
+              ? "Outlet Trade Visit"
+              : isBA
+              ? "Daily Attendance"
+              : "Check-In & Attendance",
+            path: "/check-in",
+            icon: ClipboardCheck,
+            badge: "GPS",
+          },
           { label: "Outlet Visits History", path: "/visits", icon: History, badge: null },
           ...(!isBA ? [{ label: "Outlets Directory", path: "/outlets", icon: Store, badge: null }] : []),
           { label: "Sales Transactions", path: "/sales", icon: ShoppingCart, badge: null },

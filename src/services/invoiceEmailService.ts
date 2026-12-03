@@ -7,6 +7,7 @@ import {
   getRelatedSaleItems,
   getSaleGroupKey,
 } from "./salesService";
+import { sanitizePhoneNumber } from "./referenceService";
 import type { Sale } from "./salesService";
 import type { InvoiceOutletInfo } from "../pages/sales/PenEdgeInvoiceModal";
 import { generateInvoiceReceiptPdf } from "../utils/invoicePdfGenerator";
@@ -57,6 +58,7 @@ export interface CompiledSalesInvoice {
   outletName: string;
   outletAddressLine: string;
   outletLocationLine: string;
+  outletPhone?: string;
   recipientEmailHint: string;
   salesRepName: string;
   paymentStatusLabel: "Paid" | "Partially Paid" | "Credit (Unpaid)";
@@ -782,10 +784,9 @@ export function compileSalesInvoice(
     sale.outlet_region ||
     outlet?.region_id ||
     "";
-  const phone = outlet?.contact_person_phone?.trim() || "";
+  const phone = sanitizePhoneNumber(outlet?.contact_person_phone) || "";
   const locPart = [lga, stateOrRegion].filter(Boolean).join(", ");
-  const outletLocationLine =
-    [locPart, phone].filter(Boolean).join(" • ") || "Nigeria";
+  const outletLocationLine = locPart || "Nigeria";
 
   return {
     invoiceNumber: computeInvoiceNumber(sale),
@@ -794,6 +795,7 @@ export function compileSalesInvoice(
     outletName,
     outletAddressLine,
     outletLocationLine,
+    outletPhone: phone || undefined,
     recipientEmailHint: (outlet?.contact_person_email || "").trim(),
     salesRepName: sale.staff || "Pen Edge Representative",
     paymentStatusLabel,
@@ -890,6 +892,7 @@ export function buildInvoiceEmailHtml(
             <div style="font-size:11px;font-weight:700;letter-spacing:0.06em;color:#64748b;text-transform:uppercase;margin-bottom:6px;">Invoice To</div>
             <div style="font-size:15px;font-weight:700;color:#0f172a;line-height:1.4;">${escapeHtml(invoice.outletAddressLine)}</div>
             <div style="font-size:13px;color:#475569;margin-top:3px;">${escapeHtml(invoice.outletLocationLine)}</div>
+            ${invoice.outletPhone ? `<div style="font-size:13px;color:#475569;margin-top:2px;">${escapeHtml(invoice.outletPhone)}</div>` : ""}
           </td>
           <td style="vertical-align:top;text-align:right;min-width:200px;">
             <div style="margin-bottom:6px;">

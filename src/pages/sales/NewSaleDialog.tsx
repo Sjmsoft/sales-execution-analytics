@@ -461,7 +461,11 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
       setNotice(`Checked in to ${selected.name} successfully! Location verified.`);
     } catch (err: unknown) {
       console.error(err);
-      setError(`GPS check-in failed: ${formatGpsError(err)}. Please ensure location permissions are enabled.`);
+      if (err instanceof Error && err.name === "ActiveVisitExistsError") {
+        setError(err.message);
+      } else {
+        setError(`GPS check-in failed: ${formatGpsError(err)}. Please ensure location permissions are enabled.`);
+      }
     } finally {
       setQuickCheckinLoading(false);
     }
