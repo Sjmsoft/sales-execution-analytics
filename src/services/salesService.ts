@@ -81,7 +81,20 @@ export async function syncPendingSales(): Promise<void> {
     const pending = getPendingSales();
     if (pending.length === 0) return;
 
-    const { error } = await supabase.from("sales").insert(pending).select();
+    // Sanitize any previously queued payloads that contained non-existent lowercase `notes`
+    const sanitized = pending.map((item) => {
+      if (item && typeof item === "object" && "notes" in item) {
+        const copy = { ...item };
+        if (!copy["Notes"] && copy.notes) {
+          copy["Notes"] = copy.notes;
+        }
+        delete copy.notes;
+        return copy;
+      }
+      return item;
+    });
+
+    const { error } = await supabase.from("sales").insert(sanitized).select();
     if (!error) {
       savePendingSales([]);
     } else {
@@ -337,13 +350,6 @@ export async function getSales(
         return db.localeCompare(da);
       });
 
-      // Filter by date parameters if specified
-      const filtered = remoteSales.filter((s) => {
-        if (startDate && s.sale_date && s.sale_date < startDate) return false;
-        if (endDate && s.sale_date && s.sale_date > endDate) return false;
-        return true;
-      });
-
       // Preserve any pending offline sales not yet in Supabase
       const pendingTxns = new Set(getPendingSales().map((p) => p.transaction_id || p["Transaction ID"]));
       const pendingLocalSales = localSales.filter((s) => s.transaction_id && pendingTxns.has(s.transaction_id));
@@ -364,9 +370,16 @@ export async function getSales(
       // Cache locally
       saveLocalSales(merged);
 
+      // Filter merged list (includes remote + any pending offline sales) by date parameters
+      const filteredMerged = merged.filter((s) => {
+        if (startDate && s.sale_date && s.sale_date < startDate) return false;
+        if (endDate && s.sale_date && s.sale_date > endDate) return false;
+        return true;
+      });
+
       // Trigger background sync for pending sales
       void syncPendingSales();
-      return filtered;
+      return filteredMerged;
     }
   } catch (err) {
     console.warn("getSales remote query notice:", err);
@@ -492,7 +505,7 @@ export async function createMultipleSales(input: CreateMultipleSalesInput) {
       "Status": "Active",
       "Created On": new Date().toLocaleString("en-US"),
       "Modified On": new Date().toLocaleString("en-US"),
-      // Also provide snake_case columns
+      // Also provide snake_case columns present on public.sales
       transaction_id: transactionId,
       reference: `SALE-${timestamp}-${index + 1}`,
       sale_date: saleDate,
@@ -505,7 +518,6 @@ export async function createMultipleSales(input: CreateMultipleSalesInput) {
       amount_paid: itemPaid,
       balance: itemBalance,
       payment_status: paymentStatusStr,
-      notes: saleNote,
       created_at: new Date().toISOString(),
     };
   });
@@ -532,14 +544,12 @@ export async function createMultipleSales(input: CreateMultipleSalesInput) {
     outlet_region: outletRegion,
     outlet_state: outletState,
     drink_type: drinkNameMap.get(items[idx]?.drinkTypeId) || "Beverage",
+    notes: p["Notes"],
   }));
 
-  const existingLocal = getLocalSales();
-  saveLocalSales([...localItems, ...existingLocal]);
-
   // Attempt Supabase insert if online
-  let wasInsertedRemotely = false;
-  if (typeof navigator === "undefined" || navigator.onLine) {
+  const isOnline = typeof navigator === "undefined" || navigator.onLine;
+  if (isOnline) {
     try {
       const { data: createdSales, error: salesError } = await supabase
         .from("sales")
@@ -547,21 +557,34 @@ export async function createMultipleSales(input: CreateMultipleSalesInput) {
         .select();
 
       if (!salesError && createdSales && createdSales.length > 0) {
-        wasInsertedRemotely = true;
+        const existingLocal = getLocalSales();
+        saveLocalSales([...localItems, ...existingLocal]);
         return createdSales;
       }
+
       if (salesError) {
-        console.warn("Supabase sales insert notice (queuing for offline sync):", salesError);
+        console.error("Supabase sales insert error:", salesError);
+        throw new Error(
+          `Could not save sale to database: ${salesError.message || "Unknown database error"}`
+        );
       }
-    } catch (err) {
-      console.warn("Notice: remote sales insert notice (queuing for offline sync):", err);
+    } catch (err: any) {
+      const msg = String(err?.message || "");
+      const isNetworkFailure =
+        msg.includes("Failed to fetch") ||
+        msg.includes("NetworkError") ||
+        msg.includes("Load failed");
+      if (!isNetworkFailure) {
+        throw err;
+      }
+      console.warn("Network failure during sales insert (queuing for offline sync):", err);
     }
   }
 
-  // If not confirmed remotely, queue in pending sales for offline sync
-  if (!wasInsertedRemotely) {
-    savePendingSales([...getPendingSales(), ...salePayloads]);
-  }
+  // Offline or network failure: cache locally and queue for sync
+  const existingLocal = getLocalSales();
+  saveLocalSales([...localItems, ...existingLocal]);
+  savePendingSales([...getPendingSales(), ...salePayloads]);
 
   return localItems;
 }
@@ -695,7 +718,6 @@ export async function updateSale(
       payload["Payment Status"] = paymentStatusStr;
     }
     if (updates.notes !== undefined) {
-      payload.notes = updates.notes;
       payload["Notes"] = updates.notes;
     }
 
