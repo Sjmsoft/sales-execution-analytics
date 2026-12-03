@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Mail, Pencil, Plus, Printer, Trash2, X } from "lucide-react";
-import type { Sale } from "../../services/salesService";
+import {
+  getRelatedSaleItems,
+  getSaleGroupKey,
+  type Sale,
+} from "../../services/salesService";
 import {
   formatCompanyAddressLines,
   getCachedCompanyDetails,
@@ -81,7 +85,7 @@ function buildDynamicInvoiceNumber(sale: Sale): string {
     }
   }
 
-  const rawRef = (sale.reference || sale.transaction_id || sale.id || "").trim();
+  const rawRef = getSaleGroupKey(sale).trim();
   if (/^\d{4,6}-\d{4}$/.test(rawRef)) {
     return rawRef;
   }
@@ -702,28 +706,33 @@ export function PenEdgeInvoiceModal({
     return [locPart, phone].filter(Boolean).join(" ") || "Nigeria";
   }, [matchedOutlet, sale.outlet_state, sale.outlet_region]);
 
-  // Gather all line items belonging to this sale / reference
-  const initialItems = useMemo<InvoiceLineItem[]>(() => {
-    const ref = (sale.reference || "").trim();
-    const related =
-      ref && allSales.length > 0
-        ? allSales.filter((s) => (s.reference || "").trim() === ref)
-        : [sale];
-    const sourceList = related.length > 0 ? related : [sale];
+  // Gather all line items belonging to this transaction / invoice
+  const relatedSales = useMemo(
+    () => getRelatedSaleItems(sale, allSales),
+    [sale, allSales]
+  );
 
-    return sourceList.map((item, idx) => {
+  const initialItems = useMemo<InvoiceLineItem[]>(() => {
+    return relatedSales.map((item, idx) => {
       const qty = Math.max(1, Number(item.quantity ?? 1));
       const total = Number(item.total_amount ?? 0);
       const unitPrice = qty > 0 ? Math.round(total / qty) : total;
+      const unitLabel = item.unit_type === 2 ? "Cases" : "Bottles";
+      const productName = item.drink_type || "Beverage Product";
       return {
         id: `${item.id || idx}`,
-        product: item.drink_type || "Beverage Product",
+        product: `${productName} (${unitLabel})`,
         quantity: qty,
         unitPrice,
         total,
       };
     });
-  }, [sale, allSales]);
+  }, [relatedSales]);
+
+  const combinedAmountPaid = useMemo(
+    () => relatedSales.reduce((sum, item) => sum + Number(item.amount_paid ?? 0), 0),
+    [relatedSales]
+  );
 
   // Dynamic state (auto-populated from sale & outlet; only Admin can customize)
   const [invoiceNumber, setInvoiceNumber] = useState(() => buildDynamicInvoiceNumber(sale));
@@ -1293,20 +1302,26 @@ export function PenEdgeInvoiceModal({
         {/* Bottom Action Bar (Non-Printed) */}
         <div className="pe-modal-action-footer pe-no-print">
           <div style={{ fontSize: "0.78rem", color: "#475569" }}>
-            Sales Rep: <strong style={{ color: "#0f172a" }}>{sale.staff || "Direct Rep"}</strong> • Status:{" "}
+            Sales Rep: <strong style={{ color: "#0f172a" }}>{sale.staff || "Direct Rep"}</strong> •{" "}
+            {lineItems.length > 1 && (
+              <>
+                <strong style={{ color: "#0f172a" }}>{lineItems.length} Items</strong> •{" "}
+              </>
+            )}
+            Status:{" "}
             <strong
               style={{
                 color:
-                  sale.payment_status === 2
+                  combinedAmountPaid >= grandTotal && grandTotal > 0
                     ? "#059669"
-                    : sale.payment_status === 1
+                    : combinedAmountPaid > 0
                     ? "#d97706"
                     : "#dc2626",
               }}
             >
-              {sale.payment_status === 2
+              {combinedAmountPaid >= grandTotal && grandTotal > 0
                 ? "Paid"
-                : sale.payment_status === 1
+                : combinedAmountPaid > 0
                 ? "Partially Paid"
                 : "Credit (Unpaid)"}
             </strong>

@@ -3,6 +3,10 @@ import {
   formatCompanyAddressLines,
   getCachedCompanyDetails,
 } from "./companyDetailsService";
+import {
+  getRelatedSaleItems,
+  getSaleGroupKey,
+} from "./salesService";
 import type { Sale } from "./salesService";
 import type { InvoiceOutletInfo } from "../pages/sales/PenEdgeInvoiceModal";
 import { generateInvoiceReceiptPdf } from "../utils/invoicePdfGenerator";
@@ -699,12 +703,7 @@ export function computeInvoiceNumber(sale: Sale): string {
     }
   }
 
-  const rawRef = (
-    sale.reference ||
-    sale.transaction_id ||
-    sale.id ||
-    ""
-  ).trim();
+  const rawRef = getSaleGroupKey(sale).trim();
   if (/^\d{4,6}-\d{4}$/.test(rawRef)) {
     return rawRef;
   }
@@ -734,12 +733,7 @@ export function compileSalesInvoice(
   allSales: Sale[] = [],
   outlet?: InvoiceOutletInfo | null
 ): CompiledSalesInvoice {
-  const ref = (sale.reference || "").trim();
-  const related =
-    ref && allSales.length > 0
-      ? allSales.filter((s) => (s.reference || "").trim() === ref)
-      : [sale];
-  const sourceList = related.length > 0 ? related : [sale];
+  const sourceList = getRelatedSaleItems(sale, allSales);
 
   const lineItems: InvoiceEmailLineItem[] = sourceList.map((item) => {
     const qty = Math.max(1, Number(item.quantity ?? 1));
@@ -796,8 +790,7 @@ export function compileSalesInvoice(
   return {
     invoiceNumber: computeInvoiceNumber(sale),
     invoiceDate: formatInvoiceDateDisplay(sale.sale_date || sale.created_at),
-    reference:
-      sale.reference || sale.transaction_id || sale.id.slice(0, 8).toUpperCase(),
+    reference: getSaleGroupKey(sale) || sale.id.slice(0, 8).toUpperCase(),
     outletName,
     outletAddressLine,
     outletLocationLine,

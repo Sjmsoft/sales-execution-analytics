@@ -27,6 +27,44 @@ export type Sale = {
   status?: string | null;
 };
 
+/**
+ * Returns a stable transaction group key so multi-item sales recorded together
+ * (sharing the same `transaction_id` or `SALE-<timestamp>-<index>` prefix)
+ * unify onto a single invoice and ledger record.
+ */
+export function getSaleGroupKey(sale: Sale): string {
+  const txn = (sale.transaction_id || "").trim();
+  if (txn) return txn;
+
+  const ref = (sale.reference || "").trim();
+  if (ref) {
+    const baseMatch = ref.match(/^(SALE-\d+)-\d+$/i);
+    if (baseMatch) return baseMatch[1];
+    return ref;
+  }
+
+  return sale.id;
+}
+
+/**
+ * Returns all line items belonging to the same multi-item transaction,
+ * ordered by their original line-item suffix (`-1`, `-2`, `-3`, ...).
+ */
+export function getRelatedSaleItems(sale: Sale, allSales: Sale[] = []): Sale[] {
+  const groupKey = getSaleGroupKey(sale);
+  if (!groupKey || allSales.length === 0) return [sale];
+
+  const related = allSales.filter((s) => getSaleGroupKey(s) === groupKey);
+  if (related.length <= 1) return related.length === 1 ? related : [sale];
+
+  const getLineOrder = (s: Sale) => {
+    const m = (s.reference || "").trim().match(/-(\d+)$/);
+    return m ? Number(m[1]) : 0;
+  };
+
+  return [...related].sort((a, b) => getLineOrder(a) - getLineOrder(b));
+}
+
 export const STORAGE_KEY_SALES = "penedge_configured_sales_v1";
 
 export function getLocalSales(): Sale[] {

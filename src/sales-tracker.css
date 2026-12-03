@@ -1017,11 +1017,18 @@
 /* Searchable Select Dropdown */
 .searchable-select-wrap {
   position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.sales-filter-controls-grid > .searchable-select-wrap {
   flex: 1 1 190px;
   min-width: 170px;
+  width: auto;
 }
 
 .searchable-select-trigger {
+  position: relative;
   width: 100%;
   height: 40px;
   padding: 0 10px 0 34px;

@@ -12,6 +12,7 @@ import {
   PAYMENT_METHOD_VALUES,
 } from "../../config/choices";
 import { useDragPosition } from "../visits/useDragPosition";
+import { SearchableSelect } from "../../components/ui/SearchableSelect";
 import {
   AlertCircle,
   Banknote,
@@ -19,7 +20,6 @@ import {
   Calendar,
   Check,
   CheckCircle2,
-  ChevronDown,
   Coins,
   CreditCard,
   DollarSign,
@@ -736,25 +736,22 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
                   )}
                 </div>
 
-                <div className="select-with-icon-wrap">
-                  <Store size={15} className="input-prefix-icon" />
-                  <select
-                    id="sale-outlet"
-                    className="modern-form-input has-prefix"
-                    value={outletId}
-                    onChange={(e) => setOutletId(e.target.value)}
-                    disabled={Boolean(isBrandAmbassador && activeVisit)}
-                    required
-                  >
-                    <option value="">Select transacting retail store...</option>
-                    {filteredOutlets.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.name} {o.state ? `(${o.state})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown size={14} className="input-suffix-icon" />
-                </div>
+                <SearchableSelect
+                  value={outletId}
+                  onChange={setOutletId}
+                  icon={<Store size={15} />}
+                  placeholder="Select transacting retail store..."
+                  searchPlaceholder="Search outlet name, address, or state..."
+                  allOptionValue=""
+                  ariaLabel="Select transacting retail store"
+                  disabled={Boolean(isBrandAmbassador && activeVisit)}
+                  options={filteredOutlets.map((o) => ({
+                    value: o.id,
+                    label: o.state ? `${o.name} (${o.state})` : o.name,
+                    sublabel: o.address || o.region_id || undefined,
+                    keywords: `${o.name} ${o.address || ""} ${o.state || ""} ${o.region_id || ""}`,
+                  }))}
+                />
 
                 {selectedOutletObj && (
                   <span className="field-hint-text">

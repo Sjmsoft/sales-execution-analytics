@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { Fragment, useEffect, useMemo, useState, useCallback } from "react";
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { supabase } from "../lib/supabase";
-import { getSales, updateSale, deleteSale, type Sale } from "../services/salesService";
+import {
+  getSales,
+  getSaleGroupKey,
+  updateSale,
+  deleteSale,
+  type Sale,
+} from "../services/salesService";
 import { getOutlets } from "../services/referenceService";
 import {
   getUserScope,
@@ -174,9 +180,10 @@ export default function Sales() {
   const [endDate, setEndDate] = useState("");
   const [search, setSearch] = useState("");
 
-  // Pagination state
+  // Pagination & multi-item expand state
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [expandedTxnKey, setExpandedTxnKey] = useState<string | null>(null);
 
   // Dialogs & Modals
   const [newSaleOpen, setNewSaleOpen] = useState(false);
@@ -956,18 +963,71 @@ export default function Sales() {
       }));
   }, [filteredSales]);
 
-  // Pagination calculations
-  const totalSalesCount = filteredSales.length;
+  // Group filtered line items by transaction so multi-item sales appear as 1 unified record
+  const groupedTransactions = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        groupKey: string;
+        primary: Sale;
+        items: Sale[];
+        totalAmount: number;
+        amountPaid: number;
+        balance: number;
+      }
+    >();
+
+    filteredSales.forEach((s) => {
+      const key = getSaleGroupKey(s);
+      const total = Number(s.total_amount ?? 0);
+      const paid = Number(s.amount_paid ?? 0);
+      const bal = Math.max(0, Number(s.balance ?? total - paid));
+
+      if (!map.has(key)) {
+        map.set(key, {
+          groupKey: key,
+          primary: s,
+          items: [s],
+          totalAmount: total,
+          amountPaid: paid,
+          balance: bal,
+        });
+      } else {
+        const entry = map.get(key)!;
+        entry.items.push(s);
+        entry.totalAmount += total;
+        entry.amountPaid += paid;
+        entry.balance += bal;
+      }
+    });
+
+    // Sort items within each group by line-item suffix (-1, -2, -3)
+    map.forEach((entry) => {
+      if (entry.items.length > 1) {
+        entry.items.sort((a, b) => {
+          const ma = (a.reference || "").trim().match(/-(\d+)$/);
+          const mb = (b.reference || "").trim().match(/-(\d+)$/);
+          return (ma ? Number(ma[1]) : 0) - (mb ? Number(mb[1]) : 0);
+        });
+        entry.primary = entry.items[0];
+      }
+    });
+
+    return Array.from(map.values());
+  }, [filteredSales]);
+
+  // Pagination calculations (by unified invoice/transaction)
+  const totalSalesCount = groupedTransactions.length;
   const totalPages = Math.max(1, Math.ceil(totalSalesCount / pageSize));
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
 
   const startRecord = totalSalesCount === 0 ? 0 : (safeCurrentPage - 1) * pageSize + 1;
   const endRecord = Math.min(safeCurrentPage * pageSize, totalSalesCount);
 
-  const paginatedSales = useMemo(() => {
+  const paginatedTransactions = useMemo(() => {
     const from = (safeCurrentPage - 1) * pageSize;
-    return filteredSales.slice(from, from + pageSize);
-  }, [filteredSales, safeCurrentPage, pageSize]);
+    return groupedTransactions.slice(from, from + pageSize);
+  }, [groupedTransactions, safeCurrentPage, pageSize]);
 
   // Copy reference ID handler
   const handleCopyReference = (refText: string) => {
@@ -1882,7 +1942,9 @@ export default function Sales() {
             <div className="indicator-left">
               <FileText size={15} />
               <strong className="indicator-title">Itemized Commercial Transactions Ledger</strong>
-              <span className="indicator-count">({filteredSales.length} Invoices)</span>
+              <span className="indicator-count">
+                ({groupedTransactions.length} Invoices · {filteredSales.length} Line Items)
+              </span>
             </div>
             <span className="indicator-sum">
               Total Filtered Volume: <strong>{totalUnitsDistributed.toLocaleString()} Units</strong> ({formatCurrency(totalGrossRevenue)})
@@ -1927,207 +1989,351 @@ export default function Sales() {
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedSales.map((sale) => {
-                    const total = Number(sale.total_amount ?? 0);
-                    const paid = Number(sale.amount_paid ?? 0);
-                    const bal = Number(sale.balance ?? total - paid);
+                  {paginatedTransactions.map((group) => {
+                    const sale = group.primary;
+                    const isMulti = group.items.length > 1;
+                    const isExpanded = expandedTxnKey === group.groupKey;
+                    const total = group.totalAmount;
+                    const paid = group.amountPaid;
+                    const bal = group.balance;
                     const isPaid = paid >= total || bal <= 0;
                     const isPartial = paid > 0 && bal > 0;
-                    const refCode = sale.reference || sale.id.slice(0, 8).toUpperCase();
-                    const sentInfo = sentInvoicesMap[sale.reference || sale.id];
+                    const refCode = group.groupKey || sale.reference || sale.id.slice(0, 8).toUpperCase();
+                    const sentInfo =
+                      sentInvoicesMap[group.groupKey] ||
+                      sentInvoicesMap[sale.reference || sale.id];
 
                     return (
-                      <tr key={sale.id} className="ledger-table-row">
-                        {/* Ref ID */}
-                        <td>
-                          <button
-                            type="button"
-                            className="ref-code-pill"
-                            onClick={() => handleCopyReference(refCode)}
-                            title="Click to copy Reference ID"
-                          >
-                            <span>{refCode}</span>
-                            {copiedRef === refCode ? <Check size={11} /> : <Copy size={11} />}
-                          </button>
-                        </td>
-
-                        {/* Date */}
-                        <td>
-                          <span className="cell-date-text">{formatDate(sale.sale_date || sale.created_at || null)}</span>
-                        </td>
-
-                        {/* Outlet */}
-                        <td>
-                          <div className="cell-outlet-wrap">
-                            <Store size={14} className="cell-store-icon" />
-                            <div>
-                              <strong className="cell-store-name">{sale.outlet || "Direct Retail Store"}</strong>
-                              {sale.outlet_region && (
-                                <span className="cell-store-region">{sale.outlet_region}</span>
+                      <Fragment key={group.groupKey}>
+                        <tr className="ledger-table-row">
+                          {/* Ref ID */}
+                          <td>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                              <button
+                                type="button"
+                                className="ref-code-pill"
+                                onClick={() => handleCopyReference(refCode)}
+                                title="Click to copy Transaction / Reference ID"
+                              >
+                                <span>{refCode}</span>
+                                {copiedRef === refCode ? <Check size={11} /> : <Copy size={11} />}
+                              </button>
+                              {isMulti && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedTxnKey((prev) =>
+                                      prev === group.groupKey ? null : group.groupKey
+                                    )
+                                  }
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    padding: "2px 7px",
+                                    borderRadius: 999,
+                                    border: "1px solid #a7f3d0",
+                                    background: isExpanded ? "#075544" : "#ecfdf5",
+                                    color: isExpanded ? "#ffffff" : "#065f46",
+                                    cursor: "pointer",
+                                  }}
+                                  title="Toggle individual line-item actions"
+                                >
+                                  {group.items.length} Items {isExpanded ? "▲" : "▼"}
+                                </button>
                               )}
                             </div>
-                          </div>
-                        </td>
+                          </td>
 
-                        {/* Product & Volume */}
-                        <td>
-                          <div className="cell-product-wrap">
-                            <strong className="cell-drink-name">{sale.drink_type || "Beverage Product"}</strong>
-                            <span className="cell-unit-tag">
-                              {Number(sale.quantity ?? 0).toLocaleString()} {getUnitLabel(sale.unit_type)}
-                            </span>
-                          </div>
-                        </td>
+                          {/* Date */}
+                          <td>
+                            <span className="cell-date-text">{formatDate(sale.sale_date || sale.created_at || null)}</span>
+                          </td>
 
-                        {/* Sales Rep */}
-                        <td>
-                          <div className="cell-rep-wrap">
-                            <div className="cell-rep-avatar">
-                              {sale.staff ? sale.staff.slice(0, 2).toUpperCase() : "SR"}
+                          {/* Outlet */}
+                          <td>
+                            <div className="cell-outlet-wrap">
+                              <Store size={14} className="cell-store-icon" />
+                              <div>
+                                <strong className="cell-store-name">{sale.outlet || "Direct Retail Store"}</strong>
+                                {sale.outlet_region && (
+                                  <span className="cell-store-region">{sale.outlet_region}</span>
+                                )}
+                              </div>
                             </div>
-                            <div>
-                              <span className="cell-rep-name">{sale.staff || "Sales Rep"}</span>
-                              {sale.staff_role && (
-                                <span className="cell-rep-role">{formatRoleName(sale.staff_role)}</span>
+                          </td>
+
+                          {/* Product & Volume (all line items in this order) */}
+                          <td>
+                            <div className="cell-product-wrap" style={{ gap: isMulti ? 4 : undefined }}>
+                              {group.items.map((item) => (
+                                <div
+                                  key={item.id}
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "baseline",
+                                    justifyContent: "space-between",
+                                    gap: 8,
+                                    flexWrap: "wrap",
+                                  }}
+                                >
+                                  <strong className="cell-drink-name">
+                                    {item.drink_type || "Beverage Product"}
+                                  </strong>
+                                  <span className="cell-unit-tag">
+                                    {Number(item.quantity ?? 0).toLocaleString()} {getUnitLabel(item.unit_type)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+
+                          {/* Sales Rep */}
+                          <td>
+                            <div className="cell-rep-wrap">
+                              <div className="cell-rep-avatar">
+                                {sale.staff ? sale.staff.slice(0, 2).toUpperCase() : "SR"}
+                              </div>
+                              <div>
+                                <span className="cell-rep-name">{sale.staff || "Sales Rep"}</span>
+                                {sale.staff_role && (
+                                  <span className="cell-rep-role">{formatRoleName(sale.staff_role)}</span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Total Amount */}
+                          <td style={{ textAlign: "right" }}>
+                            <strong className="cell-total-amount">{formatCurrency(total)}</strong>
+                          </td>
+
+                          {/* Settlement */}
+                          <td style={{ textAlign: "right" }}>
+                            <div className="cell-settle-wrap">
+                              <span className="cell-paid-amount">Paid: {formatCurrency(paid)}</span>
+                              {bal > 0 ? (
+                                <span className="cell-bal-due">Due: {formatCurrency(bal)}</span>
+                              ) : (
+                                <span className="cell-bal-zero">₦0 Due</span>
                               )}
                             </div>
-                          </div>
-                        </td>
+                          </td>
 
-                        {/* Total Amount */}
-                        <td style={{ textAlign: "right" }}>
-                          <strong className="cell-total-amount">{formatCurrency(total)}</strong>
-                        </td>
-
-                        {/* Settlement */}
-                        <td style={{ textAlign: "right" }}>
-                          <div className="cell-settle-wrap">
-                            <span className="cell-paid-amount">Paid: {formatCurrency(paid)}</span>
-                            {bal > 0 ? (
-                              <span className="cell-bal-due">Due: {formatCurrency(bal)}</span>
-                            ) : (
-                              <span className="cell-bal-zero">₦0 Due</span>
-                            )}
-                          </div>
-                        </td>
-
-                        {/* Payment Status Badge */}
-                        <td>
-                          <span
-                            className={`ledger-status-chip ${
-                              isPaid
-                                ? "status-chip-paid"
-                                : isPartial
-                                ? "status-chip-partial"
-                                : "status-chip-credit"
-                            }`}
-                          >
-                            {isPaid ? "Paid" : isPartial ? "Partial" : "Credit"}
-                          </span>
-                        </td>
-
-                        {/* Action Buttons */}
-                        <td style={{ textAlign: "center" }}>
-                          <div
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 5,
-                              justifyContent: "center",
-                            }}
-                          >
-                            <button
-                              type="button"
-                              className="table-view-btn"
-                              onClick={() => setSelectedSaleDetail(sale)}
-                              title="View detailed receipt slip"
+                          {/* Payment Status Badge */}
+                          <td>
+                            <span
+                              className={`ledger-status-chip ${
+                                isPaid
+                                  ? "status-chip-paid"
+                                  : isPartial
+                                  ? "status-chip-partial"
+                                  : "status-chip-credit"
+                              }`}
                             >
-                              <FileText size={13} />
-                              <span>Receipt</span>
-                            </button>
+                              {isPaid ? "Paid" : isPartial ? "Partial" : "Credit"}
+                            </span>
+                          </td>
 
-                            <button
-                              type="button"
-                              onClick={() => setEmailingSale(sale)}
+                          {/* Action Buttons */}
+                          <td style={{ textAlign: "center" }}>
+                            <div
                               style={{
-                                background: sentInfo ? "#ecfdf5" : "#f0fdf4",
-                                border: sentInfo
-                                  ? "1px solid #6ee7b7"
-                                  : "1px solid #bbf7d0",
-                                color: "#065f46",
-                                cursor: "pointer",
-                                padding: "5px 9px",
-                                borderRadius: 6,
                                 display: "inline-flex",
                                 alignItems: "center",
-                                gap: 4,
-                                fontSize: 11.5,
-                                fontWeight: 600,
-                                whiteSpace: "nowrap",
+                                gap: 5,
+                                justifyContent: "center",
                               }}
-                              title={
-                                sentInfo
-                                  ? `Last emailed to ${sentInfo.to} — click to email invoice again`
-                                  : "Email sales invoice to customer"
-                              }
                             >
-                              {sentInfo ? <Check size={12} color="#059669" /> : <Mail size={12} />}
-                              <span>{sentInfo ? "Emailed" : "Email"}</span>
-                            </button>
-
-                            {canUserEditSale(sale) && (
                               <button
                                 type="button"
-                                onClick={() => handleOpenEditSale(sale)}
-                                style={{
-                                  background: "#eff6ff",
-                                  border: "1px solid #bfdbfe",
-                                  color: "#1d4ed8",
-                                  cursor: "pointer",
-                                  padding: "4px 8px",
-                                  borderRadius: 6,
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: 3,
-                                  fontSize: 11,
-                                  fontWeight: 600,
-                                }}
+                                className="table-view-btn"
+                                onClick={() => setSelectedSaleDetail(sale)}
                                 title={
-                                  isAdmin && !isOwnSaleRecord(sale)
-                                    ? `Edit ${sale.staff || "staff"}'s sale record (Admin)`
-                                    : "Update your sales record (Reason required)"
+                                  isMulti
+                                    ? `View unified receipt (${group.items.length} items)`
+                                    : "View detailed receipt slip"
                                 }
                               >
-                                <Pencil size={11} />
-                                <span>Edit</span>
+                                <FileText size={13} />
+                                <span>Receipt</span>
                               </button>
-                            )}
 
-                            {isAdmin && (
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteSale(sale)}
+                                onClick={() => setEmailingSale(sale)}
                                 style={{
-                                  background: "#fef2f2",
-                                  border: "1px solid #fecaca",
-                                  color: "#dc2626",
+                                  background: sentInfo ? "#ecfdf5" : "#f0fdf4",
+                                  border: sentInfo
+                                    ? "1px solid #6ee7b7"
+                                    : "1px solid #bbf7d0",
+                                  color: "#065f46",
                                   cursor: "pointer",
-                                  padding: "4px 6px",
+                                  padding: "5px 9px",
                                   borderRadius: 6,
                                   display: "inline-flex",
                                   alignItems: "center",
-                                  gap: 3,
-                                  fontSize: 11,
+                                  gap: 4,
+                                  fontSize: 11.5,
                                   fontWeight: 600,
+                                  whiteSpace: "nowrap",
                                 }}
-                                title="Delete sale (Admin only)"
+                                title={
+                                  sentInfo
+                                    ? `Last emailed to ${sentInfo.to} — click to email invoice again`
+                                    : "Email sales invoice to customer"
+                                }
                               >
-                                <Trash2 size={11} />
+                                {sentInfo ? <Check size={12} color="#059669" /> : <Mail size={12} />}
+                                <span>{sentInfo ? "Emailed" : "Email"}</span>
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
+
+                              {!isMulti && canUserEditSale(sale) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditSale(sale)}
+                                  style={{
+                                    background: "#eff6ff",
+                                    border: "1px solid #bfdbfe",
+                                    color: "#1d4ed8",
+                                    cursor: "pointer",
+                                    padding: "4px 8px",
+                                    borderRadius: 6,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 3,
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                  }}
+                                  title={
+                                    isAdmin && !isOwnSaleRecord(sale)
+                                      ? `Edit ${sale.staff || "staff"}'s sale record (Admin)`
+                                      : "Update your sales record (Reason required)"
+                                  }
+                                >
+                                  <Pencil size={11} />
+                                  <span>Edit</span>
+                                </button>
+                              )}
+
+                              {!isMulti && isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteSale(sale)}
+                                  style={{
+                                    background: "#fef2f2",
+                                    border: "1px solid #fecaca",
+                                    color: "#dc2626",
+                                    cursor: "pointer",
+                                    padding: "4px 6px",
+                                    borderRadius: 6,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 3,
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                  }}
+                                  title="Delete sale (Admin only)"
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+
+                        {/* Expanded per-item Edit/Delete drawer for multi-item orders */}
+                        {isMulti && isExpanded && (
+                          <tr>
+                            <td
+                              colSpan={9}
+                              style={{
+                                background: "#f8fafc",
+                                padding: "10px 18px",
+                                borderBottom: "1px solid #e2e8f0",
+                              }}
+                            >
+                              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                                <div style={{ fontSize: 11.5, fontWeight: 700, color: "#064e3b" }}>
+                                  Line Items in Invoice {refCode} ({group.items.length} items)
+                                </div>
+                                {group.items.map((item, idx) => (
+                                  <div
+                                    key={item.id}
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "space-between",
+                                      flexWrap: "wrap",
+                                      gap: 10,
+                                      padding: "7px 12px",
+                                      background: "#ffffff",
+                                      border: "1px solid #e2e8f0",
+                                      borderRadius: 8,
+                                      fontSize: 12.5,
+                                    }}
+                                  >
+                                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                                      <span style={{ color: "#94a3b8", fontWeight: 700 }}>#{idx + 1}</span>
+                                      <strong>{item.drink_type || "Beverage Product"}</strong>
+                                      <span className="cell-unit-tag">
+                                        {Number(item.quantity ?? 0).toLocaleString()} {getUnitLabel(item.unit_type)}
+                                      </span>
+                                    </div>
+                                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                                      <strong>{formatCurrency(Number(item.total_amount ?? 0))}</strong>
+                                      <span style={{ fontSize: 11.5, color: "#059669" }}>
+                                        Paid: {formatCurrency(Number(item.amount_paid ?? 0))}
+                                      </span>
+                                      {canUserEditSale(item) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenEditSale(item)}
+                                          style={{
+                                            background: "#eff6ff",
+                                            border: "1px solid #bfdbfe",
+                                            color: "#1d4ed8",
+                                            cursor: "pointer",
+                                            padding: "3px 8px",
+                                            borderRadius: 6,
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            gap: 3,
+                                            fontSize: 11,
+                                            fontWeight: 600,
+                                          }}
+                                        >
+                                          <Pencil size={11} />
+                                          <span>Edit</span>
+                                        </button>
+                                      )}
+                                      {isAdmin && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDeleteSale(item)}
+                                          style={{
+                                            background: "#fef2f2",
+                                            border: "1px solid #fecaca",
+                                            color: "#dc2626",
+                                            cursor: "pointer",
+                                            padding: "3px 6px",
+                                            borderRadius: 6,
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            fontSize: 11,
+                                          }}
+                                          title="Delete line item (Admin only)"
+                                        >
+                                          <Trash2 size={11} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

@@ -18,6 +18,7 @@ interface SearchableSelectProps {
   allOptionValue?: string;
   ariaLabel?: string;
   className?: string;
+  disabled?: boolean;
 }
 
 export function SearchableSelect({
@@ -30,6 +31,7 @@ export function SearchableSelect({
   allOptionValue = "all",
   ariaLabel,
   className = "",
+  disabled = false,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -143,17 +145,21 @@ export function SearchableSelect({
       <button
         type="button"
         className="searchable-select-trigger"
-        onClick={() => setOpen((prev) => !prev)}
+        disabled={disabled}
+        onClick={() => {
+          if (!disabled) setOpen((prev) => !prev);
+        }}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel || placeholder}
+        style={disabled ? { opacity: 0.65, cursor: "not-allowed" } : undefined}
       >
         {icon && <span className="searchable-select-icon">{icon}</span>}
         <span className="searchable-select-label" title={selectedOption?.label || placeholder}>
           {selectedOption?.label || placeholder}
         </span>
         <span className="searchable-select-controls">
-          {isFiltered && (
+          {isFiltered && !disabled && (
             <span
               role="button"
               tabIndex={-1}
