@@ -846,15 +846,83 @@ export async function createUserAccount(
  * 4. Updates persistent local cache.
  */
 export async function updateUserAccount(
-  updated: UserAccount
+  updated: UserAccount,
+  previousEmail?: string
 ): Promise<UserMutationResult> {
   const userId = ensureValidUuid(updated.id);
   const roleId = await resolveRoleId(updated.role_key);
+  const cleanEmail = (updated.email || "").trim().toLowerCase();
+  const prevEmailClean = (previousEmail || "").trim().toLowerCase();
+  const emailChanged = Boolean(prevEmailClean && cleanEmail && prevEmailClean !== cleanEmail);
 
   const finalUser: UserAccount = {
     ...updated,
     id: userId,
+    email: cleanEmail || updated.email,
   };
+
+  // If the admin modified the user's email address, update Supabase Auth (auth.users + auth.identities)
+  // AND public.staff atomically via the strict-admin SECURITY DEFINER RPC BEFORE saving profile fields,
+  // so login credentials and staff profile never drift out of sync.
+  let authEmailSynced = false;
+  if (emailChanged) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return {
+        success: false,
+        user: finalUser,
+        supabaseSynced: false,
+        message: "Please enter a valid email address.",
+      };
+    }
+
+    try {
+      await supabase.rpc("link_current_user_staff");
+    } catch {
+      // Ignore if helper RPC is unavailable
+    }
+
+    const { data: emailRpcData, error: emailRpcErr } = await supabase.rpc(
+      "admin_update_user_email",
+      {
+        p_staff_id: userId,
+        p_new_email: cleanEmail,
+      }
+    );
+
+    if (emailRpcErr) {
+      const msg = describeSupabaseError(emailRpcErr);
+      return {
+        success: false,
+        user: finalUser,
+        supabaseSynced: false,
+        message: `Could not update login email in Supabase Auth: ${msg}`,
+      };
+    }
+
+    const rpcResult = emailRpcData as { success?: boolean; message?: string; auth_updated?: boolean } | null;
+    if (!rpcResult || rpcResult.success !== true) {
+      return {
+        success: false,
+        user: finalUser,
+        supabaseSynced: false,
+        message:
+          rpcResult?.message ||
+          "Could not update login email in Supabase Auth. Please verify administrator permissions.",
+      };
+    }
+
+    authEmailSynced = Boolean(rpcResult.auth_updated);
+
+    // Migrate any local password-reset metadata keyed by the old email
+    try {
+      const oldPwRec = getPasswordResetRecord(prevEmailClean);
+      if (oldPwRec) {
+        savePasswordResetRecord({ ...oldPwRec, email: cleanEmail });
+      }
+    } catch {
+      // Non-blocking local cache migration
+    }
+  }
 
   let supabaseSynced = false;
   let supabaseErrorMsg: string | undefined;
@@ -862,7 +930,9 @@ export async function updateUserAccount(
   let droppedFields: string[] = [];
 
   try {
-    const existingPwRec = getPasswordResetRecord(finalUser.email);
+    const existingPwRec =
+      getPasswordResetRecord(finalUser.email) ||
+      (prevEmailClean ? getPasswordResetRecord(prevEmailClean) : null);
     const packedTeam = existingPwRec?.passwordVerifier
       ? packStaffTeamWithAuthMeta(
           finalUser.team,
@@ -950,13 +1020,18 @@ export async function updateUserAccount(
   const note = droppedFields.length
     ? ` Note: ${droppedFields.join(", ")} not saved — run the user-management migration in Supabase.`
     : "";
+  const emailNote = emailChanged
+    ? authEmailSynced
+      ? ` Login email updated to ${finalUser.email}.`
+      : ` Staff email updated to ${finalUser.email}.`
+    : "";
 
   return {
     success: supabaseSynced,
     user: finalUser,
     supabaseSynced,
     message: supabaseSynced
-      ? `User ${finalUser.name} updated in Supabase.${note}`
+      ? `User ${finalUser.name} updated in Supabase.${emailNote}${note}`
       : `Could not update ${finalUser.name} in Supabase: ${supabaseErrorMsg}`,
     error: supabaseErrorMsg,
   };

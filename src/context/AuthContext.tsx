@@ -139,6 +139,7 @@ export function AuthProvider({
           if (
             remoteUser &&
             (!cachedUser ||
+              remoteUser.id === cachedUser.id ||
               remoteUser.email?.toLowerCase() ===
                 cachedUser.email?.toLowerCase())
           ) {

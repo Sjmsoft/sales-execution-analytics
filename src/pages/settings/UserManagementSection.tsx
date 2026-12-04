@@ -467,7 +467,7 @@ export function UserManagementSection() {
 
   // Save changes from Edit User modal
   async function handleSaveEditedUser(updated: UserAccount) {
-    const result = await updateUserAccount(updated);
+    const result = await updateUserAccount(updated, editingUser?.email);
     if (!result.success) {
       throw new Error(result.message);
     }

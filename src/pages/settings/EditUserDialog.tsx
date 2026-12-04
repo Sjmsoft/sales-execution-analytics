@@ -11,6 +11,8 @@ import {
   Users,
   ArrowRight,
   Trash2,
+  Mail,
+  Info,
 } from "lucide-react";
 import {
   SYSTEM_ROLES,
@@ -20,7 +22,11 @@ import {
   type RoleKey,
   type UserAccount,
 } from "../../services/userManagementService";
-import { getRegions, type RegionItem } from "../../services/regionService";
+import {
+  canonicalizeRegionName,
+  getRegions,
+  type RegionItem,
+} from "../../services/regionService";
 import { ResetPasswordDialog } from "./ResetPasswordDialog";
 import { compressImageToDataUrl } from "../../utils/imageCompression";
 
@@ -38,11 +44,24 @@ export function EditUserDialog({
   onClose,
 }: EditUserDialogProps) {
   const [name, setName] = useState(user.name);
+  const [email, setEmail] = useState(user.email || "");
   const [phone, setPhone] = useState(user.phone);
   const [roleKey, setRoleKey] = useState<RoleKey>(user.role_key);
-  const [assignedRegions, setAssignedRegions] = useState<string[]>(
-    user.assigned_regions?.length ? user.assigned_regions : user.region ? [user.region] : ["Lagos Island"]
-  );
+  const [assignedRegions, setAssignedRegions] = useState<string[]>(() => {
+    const rawList = user.assigned_regions?.length
+      ? user.assigned_regions
+      : user.region
+      ? [user.region]
+      : ["Lagos Island"];
+    const canonicalList = Array.from(
+      new Set(
+        rawList
+          .map((r) => canonicalizeRegionName(r) || r.trim())
+          .filter((r) => Boolean(r) && r.toLowerCase() !== "national" && r.toLowerCase() !== "unassigned")
+      )
+    );
+    return canonicalList.length > 0 ? canonicalList : ["Lagos Island"];
+  });
   const [reportsToId, setReportsToId] = useState<string>(user.reports_to_id || "");
   const [team, setTeam] = useState(user.team || "");
   const [isActive, setIsActive] = useState(user.is_active);
@@ -84,11 +103,24 @@ export function EditUserDialog({
 
   // Primary region is first assigned region
   const primaryRegion = assignedRegions[0] || "Lagos Island";
+  const normalizedEmail = email.trim().toLowerCase();
+  const originalEmail = (user.email || "").trim().toLowerCase();
+  const isEmailModified = Boolean(normalizedEmail && normalizedEmail !== originalEmail);
+  const isEmailFormatValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
+  const duplicateEmailUser = useMemo(() => {
+    if (!normalizedEmail) return null;
+    return (
+      allUsers.find(
+        (u) => u.id !== user.id && (u.email || "").trim().toLowerCase() === normalizedEmail
+      ) || null
+    );
+  }, [allUsers, normalizedEmail, user.id]);
 
   // Build draft user to run live validation
   const draftUser: UserAccount = {
     ...user,
-    name,
+    name: name.trim() || user.name,
+    email: normalizedEmail || user.email,
     phone,
     role_key: roleKey,
     region: isNationalRole ? "National" : primaryRegion,
@@ -101,6 +133,11 @@ export function EditUserDialog({
 
   const hierarchyCheck = validateUserHierarchy(draftUser, allUsers);
   const eligibleManagers = getEligibleManagers(roleKey, primaryRegion, allUsers, user.id);
+  const currentAssignedManager = useMemo(() => {
+    if (!reportsToId) return null;
+    if (eligibleManagers.some((m) => m.id === reportsToId)) return null;
+    return allUsers.find((u) => u.id === reportsToId) || null;
+  }, [reportsToId, eligibleManagers, allUsers]);
   const selectedRoleDef = SYSTEM_ROLES.find((r) => r.key === roleKey);
 
   // Direct reports currently supervised by this user
@@ -161,8 +198,20 @@ export function EditUserDialog({
 
   async function handleFormSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setSaving(true);
     setSaveError("");
+
+    if (!isEmailFormatValid) {
+      setSaveError("Please enter a valid login email address.");
+      return;
+    }
+    if (duplicateEmailUser) {
+      setSaveError(
+        `Email "${normalizedEmail}" is already assigned to ${duplicateEmailUser.name}. Please use a unique email address.`
+      );
+      return;
+    }
+
+    setSaving(true);
     try {
       await onSave(draftUser);
     } catch (err: any) {
@@ -236,7 +285,7 @@ export function EditUserDialog({
                   </span>
                 </div>
                 <span className="user-identity-email" style={{ display: "block", marginTop: 2 }}>
-                  {user.email}
+                  {normalizedEmail || user.email}
                 </span>
               </div>
             </div>
@@ -322,6 +371,57 @@ export function EditUserDialog({
                 onChange={(e) => setPhone(e.target.value)}
               />
             </div>
+          </div>
+
+          {/* Login Email Address (Admin Editable — Syncs Supabase Auth Login) */}
+          <div className="user-form-section">
+            <label
+              htmlFor="edit-email-input"
+              className="user-field-label"
+              style={{ display: "flex", alignItems: "center", gap: "6px" }}
+            >
+              <Mail size={13} style={{ color: "#075544" }} />
+              <span>Login Email Address</span>
+            </label>
+            <input
+              id="edit-email-input"
+              type="email"
+              className="user-modal-input"
+              placeholder="user@penedgeltd.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+            {duplicateEmailUser ? (
+              <p className="user-field-hint" style={{ color: "#dc2626", fontWeight: 600, marginTop: 4 }}>
+                This email is already used by {duplicateEmailUser.name}.
+              </p>
+            ) : isEmailModified ? (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "8px",
+                  marginTop: "6px",
+                  padding: "8px 10px",
+                  borderRadius: "8px",
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  color: "#92400e",
+                  fontSize: "12px",
+                  lineHeight: 1.45,
+                }}
+              >
+                <Info size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  Changing email from <strong>{user.email}</strong> to <strong>{normalizedEmail}</strong> will immediately update their login credentials. Historical sales, visits, targets, and reporting lines will remain unaffected.
+                </span>
+              </div>
+            ) : (
+              <p className="user-field-hint" style={{ marginTop: 4 }}>
+                Used for sign-in. Editing this updates the user&apos;s login email without affecting historical records.
+              </p>
+            )}
           </div>
 
           {/* User Role */}
@@ -468,6 +568,14 @@ export function EditUserDialog({
                     onChange={(e) => setReportsToId(e.target.value)}
                   >
                     <option value="">-- Select Reporting Manager --</option>
+                    {currentAssignedManager && (
+                      <option value={currentAssignedManager.id}>
+                        {currentAssignedManager.name} (
+                        {SYSTEM_ROLES.find((r) => r.key === currentAssignedManager.role_key)?.shortName ||
+                          currentAssignedManager.role_key}{" "}
+                        &bull; Current — Reassign recommended)
+                      </option>
+                    )}
                     {eligibleManagers.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name} ({SYSTEM_ROLES.find((r) => r.key === m.role_key)?.shortName} &bull; {m.region})
@@ -655,7 +763,7 @@ export function EditUserDialog({
 
       {showResetModal && (
         <ResetPasswordDialog
-          user={user}
+          user={draftUser}
           onClose={() => setShowResetModal(false)}
         />
       )}
