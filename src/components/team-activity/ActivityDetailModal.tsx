@@ -153,10 +153,37 @@ export default function ActivityDetailModal({
               </div>
               {activity.gpsAccuracy && (
                 <div style={{ fontSize: "12px", color: "#0d5c3a" }}>
-                  GPS accuracy {activity.gpsAccuracy}
+                  {activity.gpsAccuracy}
                 </div>
               )}
             </div>
+
+            {/* Visit Photo Proof (when available) */}
+            {activity.type !== "sale" && activity.rawRecord?.photoUrl && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                <div style={{ color: "#64748b", fontSize: "12px", fontWeight: 500, marginBottom: "6px" }}>
+                  Photo Evidence
+                </div>
+                <a
+                  href={activity.rawRecord.photoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ display: "inline-block" }}
+                >
+                  <img
+                    src={activity.rawRecord.photoUrl}
+                    alt={`Photo proof at ${activity.outletName}`}
+                    style={{
+                      maxWidth: "100%",
+                      maxHeight: "180px",
+                      borderRadius: "10px",
+                      border: "1px solid #e2e8f0",
+                      objectFit: "cover",
+                    }}
+                  />
+                </a>
+              </div>
+            )}
 
             {/* Amount (if sale) */}
             {activity.type === "sale" && (

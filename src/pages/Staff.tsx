@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -8,17 +8,23 @@ import {
   Activity,
   Search,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ArrowRight,
   Download,
   RotateCcw,
+  RefreshCw,
   MessageSquare,
+  Phone,
+  AlertCircle,
 } from "lucide-react";
 import "../team-activity.css";
 import LogoLoader from "../components/brand/LogoLoader";
 import { useMinimumLoading } from "../hooks/useMinimumLoading";
 import { loadUserAccounts } from "../services/userManagementService";
-import { getSales, type Sale } from "../services/salesService";
+import { getSales, getSaleGroupKey, type Sale } from "../services/salesService";
 import { getVisits, type VisitRecord } from "../services/visitsService";
+import { sanitizePhoneNumber } from "../services/referenceService";
 import { formatCurrencyNaira } from "../services/teamActivityService";
 import { formatRoleName } from "../services/messagingService";
 import {
@@ -32,14 +38,53 @@ interface TeamDirectoryMember {
   id: string;
   name: string;
   email: string;
+  phone: string | null;
   role: string;
+  roleKey: string;
   region: string;
+  regionsList: string[];
   salesCount: number;
   revenue: number;
+  outletVisitsCount: number;
+  attendanceLogsCount: number;
+  totalVisitsCount: number;
   lastActivity: string;
+  lastActivityIso: string;
+  activeIn7Days: boolean;
   avatarColor: string;
   initials: string;
   isActive: boolean;
+}
+
+type StatusFilter = "active" | "all" | "inactive";
+type SortOption = "revenue" | "sales" | "visits" | "name" | "region";
+
+function formatLocalIsoDate(isoDate: string): string {
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) {
+    const fallback = new Date(isoDate);
+    if (Number.isNaN(fallback.getTime())) return isoDate;
+    return fallback.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  }
+  const localDate = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return localDate.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function getLocalSevenDaysAgoIso(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 7);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 export default function Staff() {
@@ -48,170 +93,252 @@ export default function Staff() {
 
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
-  const visibleLoading = useMinimumLoading(loading, 800);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const visibleLoading = useMinimumLoading(loading, 600);
+
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("active");
   const [selectedRole, setSelectedRole] = useState("All roles");
   const [selectedRegion, setSelectedRegion] = useState("All regions");
-  const [sortBy, setSortBy] = useState<"revenue" | "sales" | "name" | "region">("revenue");
+  const [sortBy, setSortBy] = useState<SortOption>("revenue");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
 
-  // Pure Supabase data state
   const [members, setMembers] = useState<TeamDirectoryMember[]>([]);
-  const [totalSalesCount, setTotalSalesCount] = useState(0);
-  const [totalSalesRevenue, setTotalSalesRevenue] = useState(0);
-  const [totalAttendanceLogs, setTotalAttendanceLogs] = useState(0);
-  const [activeRatePct, setActiveRatePct] = useState(0);
 
-  useEffect(() => {
-    async function loadData() {
-      setLoading(true);
+  const loadData = useCallback(
+    async (isManualRefresh = false) => {
+      if (isManualRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setLoadError("");
+
       try {
         const [rawUsers, rawSales, rawVisits] = await Promise.all([
-          loadUserAccounts().catch(() => []),
-          getSales().catch(() => [] as Sale[]),
-          getVisits().catch(() => [] as VisitRecord[]),
+          loadUserAccounts(),
+          getSales().catch((err) => {
+            console.warn("Team directory sales fetch notice:", err);
+            return [] as Sale[];
+          }),
+          getVisits().catch((err) => {
+            console.warn("Team directory visits fetch notice:", err);
+            return [] as VisitRecord[];
+          }),
         ]);
 
         const users = filterStaffByScope(rawUsers, userScope);
         const sales = filterSalesByScope(rawSales, userScope);
         const visits = filterVisitsByScope(rawVisits, userScope);
 
-        // Aggregate sales per staff
-        const staffSalesMap = new Map<string, { count: number; revenue: number; lastDate: string }>();
-        let totalRev = 0;
-        sales.forEach((s) => {
-          const amt = Number(s.total_amount ?? 0);
-          totalRev += amt;
-          const keyName = (s.staff || "").toLowerCase();
-          const keyId = (s.staff_id || "").toLowerCase();
-          const saleDate = s.sale_date || (s.created_at ? s.created_at.slice(0, 10) : "");
-
-          [keyName, keyId].filter(Boolean).forEach((k) => {
-            if (!staffSalesMap.has(k)) {
-              staffSalesMap.set(k, { count: 0, revenue: 0, lastDate: "" });
-            }
-            const rec = staffSalesMap.get(k)!;
-            rec.count += 1;
-            rec.revenue += amt;
-            if (saleDate && (!rec.lastDate || saleDate > rec.lastDate)) {
-              rec.lastDate = saleDate;
-            }
-          });
-        });
-
-        // Aggregate visits and attendance logs
-        const attendanceLogs = visits.filter((v) => v.type === "attendance").length;
-        setTotalAttendanceLogs(attendanceLogs);
-        setTotalSalesCount(sales.length);
-        setTotalSalesRevenue(totalRev);
-
-        // Track latest visit/check-in date per staff member so Last Activity includes field visits
-        const staffLastVisitMap = new Map<string, string>();
-        visits.forEach((v) => {
-          const staffNameKey = (v.staff || "").trim().toLowerCase();
-          if (!staffNameKey || !v.date) return;
-          const prev = staffLastVisitMap.get(staffNameKey) || "";
-          if (!prev || v.date > prev) {
-            staffLastVisitMap.set(staffNameKey, v.date);
-          }
-        });
-
-        // Map current directory members by name/id so 7-day active rate cannot exceed 100% due to former staff
-        const directoryNameToId = new Map<string, string>();
+        // Build canonical lookup maps (ID-first, trimmed lowercase name fallback)
         const directoryIdSet = new Set<string>();
+        const directoryNameToId = new Map<string, string>();
         users.forEach((u) => {
-          const idKey = (u.id || "").toLowerCase();
+          const idKey = (u.id || "").trim().toLowerCase();
           const nameKey = (u.name || "").trim().toLowerCase();
           if (idKey) directoryIdSet.add(idKey);
           if (nameKey && idKey) directoryNameToId.set(nameKey, idKey);
         });
 
-        // 7-day activity calculation (scoped strictly to current directory members)
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-        const sevenDaysIso = sevenDaysAgo.toISOString().slice(0, 10);
-
-        const activeStaffIn7Days = new Set<string>();
-        sales.forEach((s) => {
-          const d = (s.sale_date || s.created_at || "").slice(0, 10);
-          if (d < sevenDaysIso) return;
-          const idKey = (s.staff_id || "").toLowerCase();
-          const nameKey = (s.staff || "").trim().toLowerCase();
-          if (idKey && directoryIdSet.has(idKey)) {
-            activeStaffIn7Days.add(idKey);
-          } else if (nameKey && directoryNameToId.has(nameKey)) {
-            activeStaffIn7Days.add(directoryNameToId.get(nameKey)!);
-          }
-        });
-        visits.forEach((v) => {
-          if (v.date < sevenDaysIso) return;
-          const nameKey = (v.staff || "").trim().toLowerCase();
+        const resolveMemberId = (id?: string | null, name?: string | null): string | null => {
+          const idKey = (id || "").trim().toLowerCase();
+          if (idKey && directoryIdSet.has(idKey)) return idKey;
+          const nameKey = (name || "").trim().toLowerCase();
           if (nameKey && directoryNameToId.has(nameKey)) {
-            activeStaffIn7Days.add(directoryNameToId.get(nameKey)!);
+            return directoryNameToId.get(nameKey)!;
+          }
+          return null;
+        };
+
+        const sevenDaysIso = getLocalSevenDaysAgoIso();
+
+        // Aggregate sales by canonical memberId (distinct transactions via getSaleGroupKey + exact total revenue)
+        const memberSalesMap = new Map<
+          string,
+          { txnKeys: Set<string>; revenue: number; lastDate: string; active7d: boolean }
+        >();
+
+        sales.forEach((s) => {
+          const memberId = resolveMemberId(s.staff_id, s.staff);
+          if (!memberId) return;
+
+          if (!memberSalesMap.has(memberId)) {
+            memberSalesMap.set(memberId, {
+              txnKeys: new Set<string>(),
+              revenue: 0,
+              lastDate: "",
+              active7d: false,
+            });
+          }
+          const rec = memberSalesMap.get(memberId)!;
+          rec.txnKeys.add(getSaleGroupKey(s));
+          rec.revenue += Number(s.total_amount ?? 0);
+
+          const saleDate = (s.sale_date || s.created_at || "").slice(0, 10);
+          if (saleDate) {
+            if (!rec.lastDate || saleDate > rec.lastDate) {
+              rec.lastDate = saleDate;
+            }
+            if (saleDate >= sevenDaysIso) {
+              rec.active7d = true;
+            }
           }
         });
 
-        const activeRate = users.length > 0
-          ? Math.min(100, Math.round((activeStaffIn7Days.size / users.length) * 100))
-          : 0;
-        setActiveRatePct(activeRate);
+        // Aggregate visits & attendance logs by canonical memberId (staffId-first, name fallback)
+        const memberVisitsMap = new Map<
+          string,
+          { outletCount: number; attendanceCount: number; lastDate: string; active7d: boolean }
+        >();
 
-        // Map real Supabase user accounts
-        const colorPalette = ["#092c1f", "#044e33", "#052e16", "#064e3b", "#0f5132", "#14532d", "#065f46", "#047857"];
+        visits.forEach((v) => {
+          const memberId = resolveMemberId(v.staffId, v.staff);
+          if (!memberId) return;
+
+          if (!memberVisitsMap.has(memberId)) {
+            memberVisitsMap.set(memberId, {
+              outletCount: 0,
+              attendanceCount: 0,
+              lastDate: "",
+              active7d: false,
+            });
+          }
+          const rec = memberVisitsMap.get(memberId)!;
+          if (v.type === "attendance") {
+            rec.attendanceCount += 1;
+          } else {
+            rec.outletCount += 1;
+          }
+
+          const visitDate = (v.date || "").slice(0, 10);
+          if (visitDate) {
+            if (!rec.lastDate || visitDate > rec.lastDate) {
+              rec.lastDate = visitDate;
+            }
+            if (visitDate >= sevenDaysIso) {
+              rec.active7d = true;
+            }
+          }
+        });
+
+        const colorPalette = [
+          "#092c1f",
+          "#044e33",
+          "#052e16",
+          "#064e3b",
+          "#0f5132",
+          "#14532d",
+          "#065f46",
+          "#047857",
+        ];
+
         const mappedMembers: TeamDirectoryMember[] = users.map((u, idx) => {
+          const idKey = (u.id || "").trim().toLowerCase();
           const nameTrim = (u.name || "").trim();
-          const parts = nameTrim.split(" ");
-          const initials = parts.length > 1
-            ? (parts[0][0] + parts[1][0]).toUpperCase()
-            : (parts[0]?.[0] || "U").toUpperCase();
+          const parts = nameTrim.split(/\s+/).filter(Boolean);
+          const initials =
+            parts.length > 1
+              ? (parts[0][0] + parts[1][0]).toUpperCase()
+              : (parts[0]?.[0] || "U").toUpperCase();
 
-          const sStats = staffSalesMap.get(nameTrim.toLowerCase()) || staffSalesMap.get(u.id.toLowerCase()) || {
-            count: 0,
-            revenue: 0,
-            lastDate: "",
-          };
-          const lastVisitDate = staffLastVisitMap.get(nameTrim.toLowerCase()) || "";
-          const latestActivityDate =
-            sStats.lastDate && lastVisitDate
-              ? sStats.lastDate > lastVisitDate
-                ? sStats.lastDate
+          const sStats = memberSalesMap.get(idKey);
+          const vStats = memberVisitsMap.get(idKey);
+
+          const lastSaleDate = sStats?.lastDate || "";
+          const lastVisitDate = vStats?.lastDate || "";
+          const latestActivityIso =
+            lastSaleDate && lastVisitDate
+              ? lastSaleDate > lastVisitDate
+                ? lastSaleDate
                 : lastVisitDate
-              : sStats.lastDate || lastVisitDate;
+              : lastSaleDate || lastVisitDate;
 
           let lastAct = "No activity";
-          if (latestActivityDate) {
-            const dt = new Date(latestActivityDate);
-            lastAct = dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+          if (latestActivityIso) {
+            lastAct = formatLocalIsoDate(latestActivityIso);
           } else if (u.is_active) {
-            lastAct = "Active";
+            lastAct = "No logs yet";
+          } else {
+            lastAct = "Inactive";
           }
+
+          // Clean territory / region list
+          const assignedList = Array.isArray(u.assigned_regions)
+            ? u.assigned_regions.map((r) => String(r || "").trim()).filter(Boolean)
+            : [];
+          const primaryRegion = (u.region || "").trim();
+          const combinedRegions = Array.from(
+            new Set(
+              [...assignedList, primaryRegion].filter(
+                (r) =>
+                  r &&
+                  !["all region", "all regions", "unassigned", "none", "null"].includes(
+                    r.toLowerCase()
+                  )
+              )
+            )
+          );
+
+          const isNationalRole = ["administrator", "hr", "national_sales_manager"].includes(
+            (u.role_key || "").toLowerCase()
+          );
+          const displayRegion =
+            combinedRegions.length > 0
+              ? combinedRegions.join(", ")
+              : isNationalRole
+              ? "National"
+              : "Unassigned";
+
+          const outletVisitsCount = vStats?.outletCount ?? 0;
+          const attendanceLogsCount = vStats?.attendanceCount ?? 0;
 
           return {
             id: u.id,
-            name: u.name || "Staff Member",
-            email: u.email || "—",
+            name: nameTrim || "Staff Member",
+            email: (u.email || "").trim() || "—",
+            phone: sanitizePhoneNumber(u.phone),
             role: formatRoleName(u.role_key),
-            region: u.region || "All Region",
-            salesCount: sStats.count,
-            revenue: sStats.revenue,
+            roleKey: (u.role_key || "").toLowerCase(),
+            region: displayRegion,
+            regionsList: combinedRegions,
+            salesCount: sStats?.txnKeys.size ?? 0,
+            revenue: sStats?.revenue ?? 0,
+            outletVisitsCount,
+            attendanceLogsCount,
+            totalVisitsCount: outletVisitsCount + attendanceLogsCount,
             lastActivity: lastAct,
+            lastActivityIso: latestActivityIso,
+            activeIn7Days: Boolean(sStats?.active7d || vStats?.active7d),
             avatarColor: colorPalette[idx % colorPalette.length],
             initials,
-            isActive: u.is_active,
+            isActive: Boolean(u.is_active),
           };
         });
 
         setMembers(mappedMembers);
       } catch (err) {
         console.error("Error loading team directory from Supabase:", err);
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load the field team directory. Please try again."
+        );
       } finally {
         setLoading(false);
+        setRefreshing(false);
       }
-    }
+    },
+    [userScope]
+  );
 
-    loadData();
-  }, [userScope]);
+  useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
 
-  // Filter options
+  // Filter dropdown options
   const roles = useMemo(() => {
     const set = new Set<string>();
     members.forEach((m) => {
@@ -223,35 +350,38 @@ export default function Staff() {
   const regions = useMemo(() => {
     const set = new Set<string>();
     members.forEach((m) => {
-      if (m.region) set.add(m.region);
+      if (m.regionsList.length > 0) {
+        m.regionsList.forEach((r) => set.add(r));
+      } else if (m.region) {
+        set.add(m.region);
+      }
     });
     return ["All regions", ...Array.from(set).sort()];
   }, [members]);
 
-  const activeStaffCount = useMemo(() => members.filter((m) => m.isActive).length, [members]);
-  const distinctRegionsCount = useMemo(() => {
-    const set = new Set<string>();
-    members.forEach((m) => {
-      if (m.region && m.region !== "All Region" && m.region !== "Unassigned") set.add(m.region);
-    });
-    return set.size || (members.length > 0 ? 1 : 0);
-  }, [members]);
-
   const hasActiveFilters =
     Boolean(search.trim()) ||
+    statusFilter !== "active" ||
     selectedRole !== "All roles" ||
     selectedRegion !== "All regions";
 
   // Filtered & sorted members list
   const filteredMembers = useMemo(() => {
     const filtered = members.filter((m) => {
+      if (statusFilter === "active" && !m.isActive) return false;
+      if (statusFilter === "inactive" && m.isActive) return false;
       if (selectedRole !== "All roles" && m.role !== selectedRole) return false;
-      if (selectedRegion !== "All regions" && m.region !== selectedRegion) return false;
+      if (selectedRegion !== "All regions") {
+        const matchesRegion =
+          m.region === selectedRegion || m.regionsList.includes(selectedRegion);
+        if (!matchesRegion) return false;
+      }
       if (search.trim()) {
         const q = search.toLowerCase().trim();
         const matches =
           m.name.toLowerCase().includes(q) ||
           m.email.toLowerCase().includes(q) ||
+          (m.phone || "").toLowerCase().includes(q) ||
           m.region.toLowerCase().includes(q) ||
           m.role.toLowerCase().includes(q);
         if (!matches) return false;
@@ -261,23 +391,96 @@ export default function Staff() {
 
     return [...filtered].sort((a, b) => {
       if (sortBy === "revenue") return b.revenue - a.revenue || a.name.localeCompare(b.name);
-      if (sortBy === "sales") return b.salesCount - a.salesCount || a.name.localeCompare(b.name);
+      if (sortBy === "sales") return b.salesCount - a.salesCount || b.revenue - a.revenue || a.name.localeCompare(b.name);
+      if (sortBy === "visits") return b.totalVisitsCount - a.totalVisitsCount || a.name.localeCompare(b.name);
       if (sortBy === "region") return a.region.localeCompare(b.region) || a.name.localeCompare(b.name);
       return a.name.localeCompare(b.name);
     });
-  }, [members, selectedRole, selectedRegion, search, sortBy]);
+  }, [members, statusFilter, selectedRole, selectedRegion, search, sortBy]);
+
+  // Reset to page 1 when filters or sort change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, statusFilter, selectedRole, selectedRegion, sortBy, pageSize]);
+
+  // Dynamic KPIs derived directly from the active filtered view
+  const kpis = useMemo(() => {
+    const activeCount = filteredMembers.filter((m) => m.isActive).length;
+    const regionSet = new Set<string>();
+    let salesTxns = 0;
+    let salesRev = 0;
+    let outletVisits = 0;
+    let attendanceLogs = 0;
+    let active7dCount = 0;
+
+    filteredMembers.forEach((m) => {
+      m.regionsList.forEach((r) => regionSet.add(r));
+      salesTxns += m.salesCount;
+      salesRev += m.revenue;
+      outletVisits += m.outletVisitsCount;
+      attendanceLogs += m.attendanceLogsCount;
+      if (m.activeIn7Days) active7dCount += 1;
+    });
+
+    const totalCheckins = outletVisits + attendanceLogs;
+    const activeRatePct =
+      filteredMembers.length > 0
+        ? Math.min(100, Math.round((active7dCount / filteredMembers.length) * 100))
+        : 0;
+
+    return {
+      activeCount,
+      distinctRegionsCount: regionSet.size || (filteredMembers.length > 0 ? 1 : 0),
+      salesTxns,
+      salesRev,
+      outletVisits,
+      attendanceLogs,
+      totalCheckins,
+      active7dCount,
+      activeRatePct,
+    };
+  }, [filteredMembers]);
+
+  // Pagination slice
+  const totalPages = Math.max(1, Math.ceil(filteredMembers.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedMembers = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredMembers.slice(start, start + pageSize);
+  }, [filteredMembers, safePage, pageSize]);
+
+  const totalActiveInDirectory = useMemo(
+    () => members.filter((m) => m.isActive).length,
+    [members]
+  );
+  const totalInactiveInDirectory = members.length - totalActiveInDirectory;
 
   function handleExportCsv() {
-    const headers = ["Name", "Email", "Role", "Region", "Sales Count", "Revenue (NGN)", "Last Activity", "Status"];
+    const headers = [
+      "Name",
+      "Email",
+      "Phone",
+      "Role",
+      "Region",
+      "Status",
+      "Sales Transactions",
+      "Revenue (NGN)",
+      "Outlet Visits",
+      "Attendance Shifts",
+      "Last Activity",
+    ];
     const rows = filteredMembers.map((m) => [
       `"${m.name.replace(/"/g, '""')}"`,
       `"${m.email.replace(/"/g, '""')}"`,
+      `"${(m.phone || "").replace(/"/g, '""')}"`,
       `"${m.role.replace(/"/g, '""')}"`,
       `"${m.region.replace(/"/g, '""')}"`,
+      m.isActive ? "Active" : "Inactive",
       m.salesCount,
       m.revenue,
+      m.outletVisitsCount,
+      m.attendanceLogsCount,
       `"${m.lastActivity}"`,
-      m.isActive ? "Active" : "Inactive",
     ]);
     const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -294,52 +497,111 @@ export default function Staff() {
       {/* ── 1. PAGE HEADER ── */}
       <div className="team-header-box">
         <div>
-          <h1 className="team-header-title">
-            Team
-          </h1>
+          <h1 className="team-header-title">Field Team Directory</h1>
           <p className="team-header-subtitle">
-            Monitor active staff, field activity, and sales contribution by role and region.
+            Monitor active staff, field visits, and sales contribution by role and region.
           </p>
         </div>
 
-        {/* Primary CTA Button to Activity Summary Report */}
-        <button
-          type="button"
-          onClick={() => navigate("/visits/activity")}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "8px",
-            background: "#092c1f",
-            color: "#ffffff",
-            padding: "10px 18px",
-            borderRadius: "8px",
-            border: "none",
-            fontSize: "13.5px",
-            fontWeight: 600,
-            cursor: "pointer",
-            boxShadow: "0 2px 6px rgba(9, 44, 31, 0.25)",
-            transition: "all 0.15s ease",
-          }}
-        >
-          <span>Open activity report</span>
-          <ArrowRight size={15} />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`ta-btn-refresh ${refreshing ? "spinning" : ""}`}
+            onClick={() => void loadData(true)}
+            disabled={refreshing || loading}
+            title="Refresh live directory data"
+            aria-label="Refresh directory"
+          >
+            <RefreshCw size={15} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate("/visits/activity")}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              background: "#092c1f",
+              color: "#ffffff",
+              padding: "10px 18px",
+              borderRadius: "8px",
+              border: "none",
+              fontSize: "13.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+              boxShadow: "0 2px 6px rgba(9, 44, 31, 0.25)",
+              transition: "all 0.15s ease",
+            }}
+          >
+            <span>Open activity report</span>
+            <ArrowRight size={15} />
+          </button>
+        </div>
       </div>
 
-      {/* ── 2. TOP 4 OVERVIEW KPI CARDS ── */}
+      {loadError && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            padding: "12px 16px",
+            borderRadius: "10px",
+            background: "#fef2f2",
+            border: "1px solid #fecaca",
+            color: "#991b1b",
+            fontSize: "13px",
+            fontWeight: 500,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <AlertCircle size={16} />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData(true)}
+            style={{
+              padding: "6px 12px",
+              borderRadius: "6px",
+              border: "1px solid #fca5a5",
+              background: "#ffffff",
+              color: "#991b1b",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* ── 2. TOP 4 OVERVIEW KPI CARDS (Filter-Aware) ── */}
       <div className="ta-kpi-grid">
         {/* Active staff */}
         <div className="ta-kpi-card">
           <div className="ta-kpi-top">
-            <span className="ta-kpi-label">Active staff</span>
+            <span className="ta-kpi-label">
+              {statusFilter === "inactive" ? "Inactive staff" : "Active staff"}
+            </span>
             <span className="ta-kpi-icon-pill">
               <Users size={18} />
             </span>
           </div>
           <div className="ta-kpi-bottom">
-            <div className="ta-kpi-value">{activeStaffCount}</div>
-            <div className="ta-kpi-subtext">Across {distinctRegionsCount} region{distinctRegionsCount === 1 ? "" : "s"}</div>
+            <div className="ta-kpi-value">
+              {statusFilter === "inactive" ? filteredMembers.length : kpis.activeCount}
+            </div>
+            <div className="ta-kpi-subtext">
+              Across {kpis.distinctRegionsCount} region{kpis.distinctRegionsCount === 1 ? "" : "s"}
+              {statusFilter === "all" && totalInactiveInDirectory > 0
+                ? ` · ${filteredMembers.length} total`
+                : ""}
+            </div>
           </div>
         </div>
 
@@ -352,22 +614,24 @@ export default function Staff() {
             </span>
           </div>
           <div className="ta-kpi-bottom">
-            <div className="ta-kpi-value">{totalSalesCount}</div>
-            <div className="ta-kpi-subtext">{formatCurrencyNaira(totalSalesRevenue)} total value</div>
+            <div className="ta-kpi-value">{kpis.salesTxns.toLocaleString()}</div>
+            <div className="ta-kpi-subtext">{formatCurrencyNaira(kpis.salesRev)} total value</div>
           </div>
         </div>
 
-        {/* Attendance logs */}
+        {/* Field check-ins (Outlet visits + Attendance shifts) */}
         <div className="ta-kpi-card">
           <div className="ta-kpi-top">
-            <span className="ta-kpi-label">Attendance logs</span>
+            <span className="ta-kpi-label">Field check-ins</span>
             <span className="ta-kpi-icon-pill">
               <ClipboardCheck size={18} />
             </span>
           </div>
           <div className="ta-kpi-bottom">
-            <div className="ta-kpi-value">{totalAttendanceLogs}</div>
-            <div className="ta-kpi-subtext">Check-ins on record</div>
+            <div className="ta-kpi-value">{kpis.totalCheckins.toLocaleString()}</div>
+            <div className="ta-kpi-subtext">
+              {kpis.outletVisits.toLocaleString()} outlet visits · {kpis.attendanceLogs.toLocaleString()} shifts
+            </div>
           </div>
         </div>
 
@@ -380,11 +644,15 @@ export default function Staff() {
             </span>
           </div>
           <div className="ta-kpi-bottom">
-            <div className="ta-kpi-value">{activeRatePct}%</div>
-            <div style={{ marginTop: "8px" }}>
-              <div className="ta-progress-track" style={{ height: "6px" }}>
-                <div className="ta-progress-fill" style={{ width: `${Math.min(100, activeRatePct)}%` }} />
-              </div>
+            <div className="ta-kpi-value">{kpis.activeRatePct}%</div>
+            <div className="ta-kpi-subtext" style={{ marginBottom: "6px" }}>
+              {kpis.active7dCount} of {filteredMembers.length} active this week
+            </div>
+            <div className="ta-progress-track" style={{ height: "6px" }}>
+              <div
+                className="ta-progress-fill"
+                style={{ width: `${Math.min(100, kpis.activeRatePct)}%` }}
+              />
             </div>
           </div>
         </div>
@@ -403,7 +671,7 @@ export default function Staff() {
             paddingBottom: "4px",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
             <h3 className="team-directory-title" style={{ margin: 0 }}>
               Team directory
             </h3>
@@ -438,6 +706,7 @@ export default function Staff() {
               fontSize: "12.5px",
               fontWeight: 600,
               cursor: filteredMembers.length === 0 ? "not-allowed" : "pointer",
+              opacity: filteredMembers.length === 0 ? 0.55 : 1,
             }}
           >
             <Download size={14} />
@@ -449,22 +718,37 @@ export default function Staff() {
         <div
           style={{
             display: "flex",
-            gap: "12px",
+            gap: "10px",
             flexWrap: "wrap",
             alignItems: "center",
           }}
         >
           {/* Search bar */}
-          <div style={{ flex: "1 1 280px", position: "relative", display: "flex", alignItems: "center" }}>
+          <div style={{ flex: "1 1 250px", position: "relative", display: "flex", alignItems: "center" }}>
             <Search size={15} style={{ position: "absolute", left: "12px", color: "#94a3b8" }} />
             <input
               type="text"
               className="ta-search-input"
               style={{ width: "100%", paddingLeft: "36px" }}
-              placeholder="Search by name, email, region, or role"
+              placeholder="Search by name, email, phone, region, or role"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+          </div>
+
+          {/* Status Filter (Default: Active Only) */}
+          <div className="ta-filter-select-wrapper">
+            <select
+              className="ta-filter-select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+              aria-label="Filter by staff status"
+            >
+              <option value="active">Active Only ({totalActiveInDirectory})</option>
+              <option value="all">All Statuses ({members.length})</option>
+              <option value="inactive">Inactive ({totalInactiveInDirectory})</option>
+            </select>
+            <ChevronDown size={14} className="ta-select-chevron" />
           </div>
 
           {/* Role Filter */}
@@ -473,6 +757,7 @@ export default function Staff() {
               className="ta-filter-select"
               value={selectedRole}
               onChange={(e) => setSelectedRole(e.target.value)}
+              aria-label="Filter by role"
             >
               {roles.map((r) => (
                 <option key={r} value={r}>
@@ -489,6 +774,7 @@ export default function Staff() {
               className="ta-filter-select"
               value={selectedRegion}
               onChange={(e) => setSelectedRegion(e.target.value)}
+              aria-label="Filter by region"
             >
               {regions.map((r) => (
                 <option key={r} value={r}>
@@ -504,11 +790,12 @@ export default function Staff() {
             <select
               className="ta-filter-select"
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as "revenue" | "sales" | "name" | "region")}
+              onChange={(e) => setSortBy(e.target.value as SortOption)}
               aria-label="Sort team members"
             >
               <option value="revenue">Sort: Top Revenue</option>
               <option value="sales">Sort: Most Sales</option>
+              <option value="visits">Sort: Most Visits</option>
               <option value="name">Sort: Name (A–Z)</option>
               <option value="region">Sort: Region</option>
             </select>
@@ -520,6 +807,7 @@ export default function Staff() {
               type="button"
               onClick={() => {
                 setSearch("");
+                setStatusFilter("active");
                 setSelectedRole("All roles");
                 setSelectedRegion("All regions");
               }}
@@ -548,19 +836,20 @@ export default function Staff() {
           <table className="ta-table">
             <thead>
               <tr>
-                <th style={{ width: "28%" }}>Member</th>
-                <th style={{ width: "16%" }}>Role</th>
-                <th style={{ width: "16%" }}>Region</th>
-                <th style={{ width: "8%", textAlign: "right" }}>Sales</th>
+                <th style={{ width: "26%" }}>Member</th>
+                <th style={{ width: "15%" }}>Role</th>
+                <th style={{ width: "14%" }}>Region</th>
+                <th style={{ width: "8%", textAlign: "right" }}>Visits</th>
+                <th style={{ width: "7%", textAlign: "right" }}>Sales</th>
                 <th style={{ width: "12%", textAlign: "right" }}>Revenue</th>
                 <th style={{ width: "10%", textAlign: "right" }}>Last activity</th>
-                <th style={{ width: "10%", textAlign: "right" }}>Actions</th>
+                <th style={{ width: "8%", textAlign: "right" }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {visibleLoading ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: "center", padding: "40px" }}>
+                  <td colSpan={8} style={{ textAlign: "center", padding: "40px" }}>
                     <LogoLoader
                       variant="section"
                       message="Loading team directory"
@@ -568,94 +857,258 @@ export default function Staff() {
                     />
                   </td>
                 </tr>
-              ) : filteredMembers.length === 0 ? (
+              ) : paginatedMembers.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: "center", padding: "40px", color: "#64748b" }}>
+                  <td colSpan={8} style={{ textAlign: "center", padding: "40px", color: "#64748b" }}>
                     No team members match your current filters.
                   </td>
                 </tr>
               ) : (
-                filteredMembers.map((member) => (
-                  <tr key={member.id}>
-                    {/* Member (Avatar + Name + Email) */}
-                    <td>
-                      <div className="ta-staff-cell">
-                        <div
-                          className="ta-staff-avatar"
-                          style={{ background: member.avatarColor }}
-                        >
-                          {member.initials}
+                paginatedMembers.map((member) => {
+                  const isSelf = Boolean(staff?.id && member.id === staff.id);
+                  return (
+                    <tr
+                      key={member.id}
+                      style={{ opacity: member.isActive ? 1 : 0.72 }}
+                    >
+                      {/* Member (Avatar + Name + Status + Email + Phone) */}
+                      <td>
+                        <div className="ta-staff-cell">
+                          <div
+                            className="ta-staff-avatar"
+                            style={{
+                              background: member.isActive ? member.avatarColor : "#64748b",
+                            }}
+                          >
+                            {member.initials}
+                          </div>
+                          <div className="ta-staff-info">
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              <span className="ta-staff-name" style={{ fontSize: "13.5px" }}>
+                                {member.name}
+                              </span>
+                              {!member.isActive && (
+                                <span
+                                  style={{
+                                    fontSize: "10.5px",
+                                    fontWeight: 700,
+                                    padding: "1px 6px",
+                                    borderRadius: "999px",
+                                    background: "#f1f5f9",
+                                    color: "#64748b",
+                                    border: "1px solid #cbd5e1",
+                                  }}
+                                >
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                            <span className="ta-staff-email" style={{ fontSize: "12px" }}>
+                              {member.email}
+                            </span>
+                            {member.phone && (
+                              <a
+                                href={`tel:${member.phone}`}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                  fontSize: "11.5px",
+                                  color: "#0f766e",
+                                  textDecoration: "none",
+                                  marginTop: "2px",
+                                  fontWeight: 500,
+                                }}
+                              >
+                                <Phone size={10.5} />
+                                <span>{member.phone}</span>
+                              </a>
+                            )}
+                          </div>
                         </div>
-                        <div className="ta-staff-info">
-                          <span className="ta-staff-name" style={{ fontSize: "13.5px" }}>
-                            {member.name}
-                          </span>
-                          <span className="ta-staff-email" style={{ fontSize: "12px" }}>
-                            {member.email}
-                          </span>
-                        </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    {/* Role Badge */}
-                    <td>
-                      <span className="ta-badge-role">{member.role}</span>
-                    </td>
+                      {/* Role Badge */}
+                      <td>
+                        <span className="ta-badge-role">{member.role}</span>
+                      </td>
 
-                    {/* Region */}
-                    <td>
-                      <span className="ta-member-region" style={{ fontSize: "13px" }}>
-                        {member.region}
-                      </span>
-                    </td>
+                      {/* Region */}
+                      <td>
+                        <span className="ta-member-region" style={{ fontSize: "13px" }}>
+                          {member.region}
+                        </span>
+                      </td>
 
-                    {/* Sales */}
-                    <td style={{ textAlign: "right", fontWeight: 600, fontSize: "13px" }}>
-                      {member.salesCount}
-                    </td>
-
-                    {/* Revenue */}
-                    <td style={{ textAlign: "right" }}>
-                      <span className="ta-amount-cell" style={{ fontSize: "13px" }}>
-                        {member.revenue > 0 ? formatCurrencyNaira(member.revenue) : "₦0"}
-                      </span>
-                    </td>
-
-                    {/* Last activity */}
-                    <td style={{ textAlign: "right", fontSize: "12.5px" }}>
-                      <span className="ta-member-last-act">{member.lastActivity}</span>
-                    </td>
-
-                    {/* Quick Actions */}
-                    <td style={{ textAlign: "right" }}>
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/messages?userId=${encodeURIComponent(member.id)}`)}
-                        title={`Message or call ${member.name}`}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "5px",
-                          padding: "5px 10px",
-                          borderRadius: "6px",
-                          border: "1px solid #cbd5e1",
-                          background: "#ffffff",
-                          color: "#092c1f",
-                          fontSize: "12px",
-                          fontWeight: 600,
-                          cursor: "pointer",
-                        }}
+                      {/* Visits */}
+                      <td
+                        style={{ textAlign: "right", fontWeight: 600, fontSize: "13px", color: "#334155" }}
+                        title={`${member.outletVisitsCount} outlet visits · ${member.attendanceLogsCount} attendance shifts`}
                       >
-                        <MessageSquare size={12} />
-                        <span>Message</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                        {member.totalVisitsCount}
+                      </td>
+
+                      {/* Sales */}
+                      <td style={{ textAlign: "right", fontWeight: 600, fontSize: "13px" }}>
+                        {member.salesCount}
+                      </td>
+
+                      {/* Revenue */}
+                      <td style={{ textAlign: "right" }}>
+                        <span className="ta-amount-cell" style={{ fontSize: "13px" }}>
+                          {member.revenue > 0 ? formatCurrencyNaira(member.revenue) : "₦0"}
+                        </span>
+                      </td>
+
+                      {/* Last activity */}
+                      <td style={{ textAlign: "right", fontSize: "12.5px" }}>
+                        <span className="ta-member-last-act">{member.lastActivity}</span>
+                      </td>
+
+                      {/* Quick Actions */}
+                      <td style={{ textAlign: "right" }}>
+                        {isSelf ? (
+                          <span
+                            style={{
+                              display: "inline-block",
+                              padding: "4px 9px",
+                              borderRadius: "999px",
+                              background: "#ecfdf5",
+                              color: "#065f46",
+                              border: "1px solid #a7f3d0",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                            }}
+                          >
+                            You
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/messages?userId=${encodeURIComponent(member.id)}`)}
+                            title={`Message or call ${member.name}`}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "5px",
+                              padding: "5px 10px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#092c1f",
+                              fontSize: "12px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <MessageSquare size={12} />
+                            <span>Message</span>
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Footer */}
+        {!visibleLoading && filteredMembers.length > 0 && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "12px",
+              paddingTop: "12px",
+              borderTop: "1px solid #e2e8f0",
+              fontSize: "12.5px",
+              color: "#475569",
+            }}
+          >
+            <div>
+              Showing{" "}
+              <strong>{(safePage - 1) * pageSize + 1}</strong>–
+              <strong>{Math.min(safePage * pageSize, filteredMembers.length)}</strong> of{" "}
+              <strong>{filteredMembers.length}</strong>{" "}
+              {filteredMembers.length === 1 ? "member" : "members"}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <span>Rows:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  style={{
+                    height: "32px",
+                    padding: "0 8px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#0f172a",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                  }}
+                >
+                  <option value={10}>10</option>
+                  <option value={15}>15</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                </select>
+              </label>
+
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  aria-label="Previous page"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    width: "32px",
+                    height: "32px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: safePage <= 1 ? "#cbd5e1" : "#334155",
+                    cursor: safePage <= 1 ? "not-allowed" : "pointer",
+                  }}
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <span style={{ fontWeight: 600, color: "#0f172a", padding: "0 4px" }}>
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  aria-label="Next page"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    width: "32px",
+                    height: "32px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: safePage >= totalPages ? "#cbd5e1" : "#334155",
+                    cursor: safePage >= totalPages ? "not-allowed" : "pointer",
+                  }}
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

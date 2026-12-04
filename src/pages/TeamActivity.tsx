@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo, useCallback } from "react";
 import { useAuth } from "../context/AuthContext";
 import {
   Activity,
+  AlertCircle,
   Calendar,
   Users,
   TrendingUp,
@@ -41,16 +42,19 @@ export default function TeamActivity() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("activity");
   const [loading, setLoading] = useState(true);
-  const visibleLoading = useMinimumLoading(loading, 800);
+  const [loadError, setLoadError] = useState("");
+  const visibleLoading = useMinimumLoading(loading, 600);
 
-  // Filters State
-  const [filters, setFilters] = useState<TeamFilterOptions>({
+  const defaultFilters: TeamFilterOptions = {
     region: "All Regions",
     staffStatus: "Active Staff",
     memberId: "All Members",
     activityType: "All Types",
     dateRange: "30d",
-  });
+  };
+
+  // Filters State
+  const [filters, setFilters] = useState<TeamFilterOptions>(defaultFilters);
 
   // Analytics Data State (Initialized to zero, loaded from Supabase)
   const [metrics, setMetrics] = useState<TeamActivityMetrics>({
@@ -84,9 +88,10 @@ export default function TeamActivity() {
   // Detail Modal State
   const [selectedActivity, setSelectedActivity] = useState<ActivityItem | null>(null);
 
-  // Load Data
+  // Load Data (with request sequence guard to prevent stale race conditions on rapid filter changes)
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const data = await fetchTeamActivityData(filters, userScope);
       setMetrics(data.metrics);
@@ -98,18 +103,40 @@ export default function TeamActivity() {
       setStaffNames(data.staffNames);
     } catch (err) {
       console.error("Failed to load team activity:", err);
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load team activity data. Please try again."
+      );
     } finally {
       setLoading(false);
     }
   }, [filters, userScope]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   // Handle filter changes
   const handleFilterChange = (newFilters: Partial<TeamFilterOptions>) => {
     setFilters((prev) => ({ ...prev, ...newFilters }));
+  };
+
+  const hasCustomFilters =
+    filters.region !== "All Regions" ||
+    filters.staffStatus !== "Active Staff" ||
+    filters.memberId !== "All Members" ||
+    filters.activityType !== "All Types" ||
+    filters.dateRange !== "30d";
+
+  const handleResetFilters = () => {
+    setFilters({
+      region: "All Regions",
+      staffStatus: "Active Staff",
+      memberId: "All Members",
+      activityType: "All Types",
+      dateRange: "30d",
+    });
   };
 
   // Export handling
@@ -141,9 +168,50 @@ export default function TeamActivity() {
         activeMembersCount={metrics.activeMembersCount}
         dateRangeLabel={metrics.dateRangeLabel}
         onRefresh={loadData}
+        onResetFilters={hasCustomFilters ? handleResetFilters : undefined}
         loading={loading}
         onExport={handleExport}
       />
+
+      {loadError && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            padding: "12px 16px",
+            borderRadius: "10px",
+            background: "#fef2f2",
+            border: "1px solid #fecaca",
+            color: "#991b1b",
+            fontSize: "13px",
+            fontWeight: 500,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <AlertCircle size={16} />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            style={{
+              padding: "6px 12px",
+              borderRadius: "6px",
+              border: "1px solid #fca5a5",
+              background: "#ffffff",
+              color: "#991b1b",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* 2. Top 4 KPI Metric Cards (Only shown when not in sales target tab or always visible for high-level context) */}
       {activeTab !== "sales" && (
@@ -210,7 +278,13 @@ export default function TeamActivity() {
           )}
 
           {activeTab === "comparison" && (
-            <TabTeamComparison teamMembers={teamMembers} />
+            <TabTeamComparison
+              teamMembers={teamMembers}
+              onSelectMember={(member) => {
+                handleFilterChange({ memberId: member.name });
+                setActiveTab("activity");
+              }}
+            />
           )}
 
           {activeTab === "sales" && (

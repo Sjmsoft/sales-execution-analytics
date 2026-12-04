@@ -8,6 +8,7 @@ import {
   Filter,
   Printer,
   RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 import type { TeamFilterOptions } from "../../services/teamActivityService";
 
@@ -19,6 +20,7 @@ interface TeamActivityHeaderProps {
   activeMembersCount: number;
   dateRangeLabel: string;
   onRefresh: () => void;
+  onResetFilters?: () => void;
   loading: boolean;
   onExport: (format: "csv" | "excel" | "print") => void;
 }
@@ -31,6 +33,7 @@ export default function TeamActivityHeader({
   activeMembersCount,
   dateRangeLabel,
   onRefresh,
+  onResetFilters,
   loading,
   onExport,
 }: TeamActivityHeaderProps) {
@@ -205,8 +208,32 @@ export default function TeamActivityHeader({
           <ChevronDown size={14} className="ta-select-chevron" />
         </div>
 
-        {/* Refresh Action */}
+        {/* Refresh & Reset Actions */}
         <div className="ta-filter-actions">
+          {onResetFilters && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              title="Reset all filters to default"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+                height: "38px",
+                padding: "0 12px",
+                borderRadius: "8px",
+                border: "1px solid #cbd5e1",
+                background: "#f8fafc",
+                color: "#475569",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              <RotateCcw size={13} />
+              <span>Reset</span>
+            </button>
+          )}
           <button
             type="button"
             className={`ta-btn-refresh ${loading ? "spinning" : ""}`}

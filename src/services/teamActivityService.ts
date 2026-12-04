@@ -1,4 +1,4 @@
-import { getSales, type Sale } from "./salesService";
+import { getSales, getSaleGroupKey, type Sale } from "./salesService";
 import { getVisits, type VisitRecord } from "./visitsService";
 import { loadUserAccounts, type UserAccount } from "./userManagementService";
 import { fetchTargets, type TargetRecord } from "./targetsService";
@@ -11,19 +11,66 @@ import {
   filterTargetsByScope,
 } from "./dataScopeService";
 
-/** Count weekdays (Mon–Fri) inclusive between two YYYY-MM-DD dates (minimum 1). */
-function countWorkingDaysInRange(startIso: string, endIso: string): number {
-  const start = new Date(`${startIso}T00:00:00`);
-  const end = new Date(`${endIso}T00:00:00`);
+/** Formats a local Date as YYYY-MM-DD without UTC timezone shift. */
+function formatLocalYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/** Parses YYYY-MM-DD strictly in local time to avoid UTC off-by-one shifts. */
+function parseLocalYmd(iso: string): Date {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Date(iso);
+}
+
+/** Count working days inclusive between two YYYY-MM-DD dates (minimum 1).
+ *  includeSaturday = true for Mon–Sat field roles (TM/RSM/VSR);
+ *  includeSunday = true for Mon–Sun roles (BA).
+ */
+function countWorkingDaysInRange(
+  startIso: string,
+  endIso: string,
+  opts: { includeSaturday?: boolean; includeSunday?: boolean } = {}
+): number {
+  const start = parseLocalYmd(startIso);
+  const end = parseLocalYmd(endIso);
   if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return 1;
   let count = 0;
   const cur = new Date(start);
   while (cur <= end) {
     const day = cur.getDay();
-    if (day !== 0 && day !== 6) count++;
+    const isSat = day === 6;
+    const isSun = day === 0;
+    if ((!isSat || opts.includeSaturday) && (!isSun || opts.includeSunday)) {
+      count++;
+    }
     cur.setDate(cur.getDate() + 1);
   }
   return Math.max(1, count);
+}
+
+function isBrandAmbassadorRole(roleKey?: string | null): boolean {
+  const k = (roleKey || "").trim().toLowerCase();
+  return k === "brand_ambassador" || k === "ba";
+}
+
+function isFieldVisitRole(roleKey?: string | null): boolean {
+  const k = (roleKey || "").trim().toLowerCase();
+  return (
+    k === "vsr" ||
+    k === "van_sales_rep" ||
+    k === "van_sales_representative" ||
+    k === "sales_executive" ||
+    k === "tm" ||
+    k === "trade_manager" ||
+    k === "regional_sales_manager" ||
+    k === "rsm" ||
+    k === "national_sales_manager" ||
+    k === "nsm"
+  );
 }
 
 // ── TYPES ───────────────────────────────────────────────────────────────────
@@ -89,6 +136,7 @@ export interface SalesTargetSummary {
   name: string;
   role: string;
   region: string;
+  unitLabel: "cases" | "bottles";
   totalSalesCases: number;
   totalTargetCases: number;
   varianceCases: number; // totalSalesCases - totalTargetCases
@@ -138,7 +186,7 @@ export function getDateRangeBounds(period: TeamFilterOptions["dateRange"]): {
   label: string;
 } {
   const now = new Date();
-  const formatYmd = (d: Date) => d.toISOString().split("T")[0];
+  const formatYmd = formatLocalYmd;
 
   const formatDisplay = (d: Date) =>
     d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -194,7 +242,7 @@ export function getDateRangeBounds(period: TeamFilterOptions["dateRange"]): {
 
   // Default: Last 30 Days ("30d")
   const past30 = new Date(now);
-  past30.setDate(past30.getDate() - 30);
+  past30.setDate(past30.getDate() - 29);
   return {
     start: formatYmd(past30),
     end: formatYmd(now),
@@ -360,7 +408,7 @@ export async function fetchTeamActivityData(
     const reg = v.staffRegion || v.outletRegion || v.outletState || "National";
     if (!matchesRegionFilter(reg)) return false;
     if (!matchesMemberFilter(v.staff)) return false;
-    if (!matchesStaffStatusFilter(v.staff, undefined)) return false;
+    if (!matchesStaffStatusFilter(v.staff, v.staffId)) return false;
     return true;
   });
 
@@ -376,17 +424,27 @@ export async function fetchTeamActivityData(
 
   // Map Sales
   filteredSalesData.forEach((s) => {
-    const dt = new Date(s.sale_date || s.created_at || new Date());
+    const rawDate = s.sale_date || s.created_at || formatLocalYmd(new Date());
+    const dt = /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())
+      ? parseLocalYmd(rawDate.trim())
+      : new Date(rawDate);
     const isCase = s.unit_type === 2;
     const unit = isCase ? "Cases" : "Bottles";
     const qty = s.quantity ?? 1;
     const amt = Number(s.total_amount ?? 0);
+    const timeStr = s.created_at
+      ? new Date(s.created_at).toLocaleTimeString("en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        })
+      : "—";
 
     mappedActivities.push({
       id: `sale-${s.id}`,
-      timestamp: dt.toISOString(),
+      timestamp: (s.created_at ? new Date(s.created_at) : dt).toISOString(),
       formattedDate: dt.toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" }),
-      formattedTime: dt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false }),
+      formattedTime: timeStr,
       type: "sale",
       staffName: s.staff || "Field Rep",
       staffId: s.staff_id || undefined,
@@ -405,7 +463,7 @@ export async function fetchTeamActivityData(
 
   // Map Visits
   filteredVisitsData.forEach((v) => {
-    const dt = new Date(v.date || new Date());
+    const dt = parseLocalYmd(v.date || formatLocalYmd(new Date()));
     const isAttendance = v.type === "attendance";
 
     mappedActivities.push({
@@ -415,7 +473,8 @@ export async function fetchTeamActivityData(
       formattedTime: v.time || dt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false }),
       type: isAttendance ? "attendance" : "visit",
       staffName: v.staff || "Field Rep",
-      staffRole: resolveStaffRoleLabel(v.staff, undefined, isAttendance ? "brand_ambassador" : "sales_executive"),
+      staffId: v.staffId || undefined,
+      staffRole: resolveStaffRoleLabel(v.staff, v.staffId, isAttendance ? "brand_ambassador" : "sales_executive"),
       staffRegion: v.staffRegion || v.outletRegion || v.outletState || "National",
       description: isAttendance
         ? `Shift Check-in: ${v.status || "Completed"}`
@@ -451,16 +510,27 @@ export async function fetchTeamActivityData(
     );
   }
 
-  // 5. Build Team Member Performance from filtered Supabase data
-  const staffSalesMap = new Map<string, { revenue: number; salesCount: number; bottles: number; cases: number }>();
+  // 5. Build Team Member Performance from filtered Supabase data (canonical ID-first resolution)
+  const resolveCanonicalStaffId = (id?: string | null, name?: string | null): string => {
+    const idKey = (id || "").trim().toLowerCase();
+    if (idKey && staffByNameOrId.has(idKey)) return staffByNameOrId.get(idKey)!.id.trim().toLowerCase();
+    const nameKey = (name || "").trim().toLowerCase();
+    if (nameKey && staffByNameOrId.has(nameKey)) return staffByNameOrId.get(nameKey)!.id.trim().toLowerCase();
+    return idKey || nameKey || "unknown";
+  };
+
+  const staffSalesMap = new Map<
+    string,
+    { revenue: number; txnKeys: Set<string>; bottles: number; cases: number }
+  >();
   filteredSalesData.forEach((s) => {
-    const staffKey = (s.staff || s.staff_id || "Unknown").trim().toLowerCase();
+    const staffKey = resolveCanonicalStaffId(s.staff_id, s.staff);
     if (!staffSalesMap.has(staffKey)) {
-      staffSalesMap.set(staffKey, { revenue: 0, salesCount: 0, bottles: 0, cases: 0 });
+      staffSalesMap.set(staffKey, { revenue: 0, txnKeys: new Set<string>(), bottles: 0, cases: 0 });
     }
     const rec = staffSalesMap.get(staffKey)!;
     rec.revenue += Number(s.total_amount ?? 0);
-    rec.salesCount += 1;
+    rec.txnKeys.add(getSaleGroupKey(s));
     if (s.unit_type === 2) {
       rec.cases += Number(s.quantity ?? 1);
     } else {
@@ -468,15 +538,34 @@ export async function fetchTeamActivityData(
     }
   });
 
-  const staffVisitsMap = new Map<string, { total: number; completed: number; attendanceLogs: number }>();
+  const staffVisitsMap = new Map<
+    string,
+    {
+      total: number;
+      completed: number;
+      attendanceLogs: number;
+      attendanceDays: Set<string>;
+      activeFieldDays: Set<string>;
+    }
+  >();
   filteredVisitsData.forEach((v) => {
-    const staffKey = (v.staff || "Unknown").trim().toLowerCase();
+    const staffKey = resolveCanonicalStaffId(v.staffId, v.staff);
     if (!staffVisitsMap.has(staffKey)) {
-      staffVisitsMap.set(staffKey, { total: 0, completed: 0, attendanceLogs: 0 });
+      staffVisitsMap.set(staffKey, {
+        total: 0,
+        completed: 0,
+        attendanceLogs: 0,
+        attendanceDays: new Set<string>(),
+        activeFieldDays: new Set<string>(),
+      });
     }
     const vRec = staffVisitsMap.get(staffKey)!;
+    const dayIso = (v.date || "").slice(0, 10);
+    if (dayIso) vRec.activeFieldDays.add(dayIso);
+
     if (v.type === "attendance") {
       vRec.attendanceLogs += 1;
+      if (dayIso) vRec.attendanceDays.add(dayIso);
     } else {
       vRec.total += 1;
       if (v.status === "Completed" || v.outcome === "Successful") {
@@ -485,18 +574,39 @@ export async function fetchTeamActivityData(
     }
   });
 
-  const workingDaysInPeriod = countWorkingDaysInRange(start, end);
+  const baWorkingDaysInPeriod = countWorkingDaysInRange(start, end, {
+    includeSaturday: true,
+    includeSunday: true,
+  });
+  const fieldWorkingDaysInPeriod = countWorkingDaysInRange(start, end, {
+    includeSaturday: true,
+    includeSunday: false,
+  });
+
+  let totalFieldDaysLogged = 0;
+  let totalFieldDaysExpected = 0;
 
   const teamMembers: TeamMemberComparison[] = filteredStaffUsers.map((u) => {
-    const staffKeyName = (u.name || "").trim().toLowerCase();
     const staffKeyId = (u.id || "").trim().toLowerCase();
-    const sStats = staffSalesMap.get(staffKeyName) || staffSalesMap.get(staffKeyId) || { revenue: 0, salesCount: 0, bottles: 0, cases: 0 };
-    const vStats = staffVisitsMap.get(staffKeyName) || staffVisitsMap.get(staffKeyId) || { total: 0, completed: 0, attendanceLogs: 0 };
+    const sStats = staffSalesMap.get(staffKeyId);
+    const vStats = staffVisitsMap.get(staffKeyId);
 
-    // Real attendance percentage: 0% when 0 check-ins logged (never fake 100%)
+    const isBA = isBrandAmbassadorRole(u.role_key);
+    const isFieldRole = isBA || isFieldVisitRole(u.role_key);
+    const expectedDays = isBA ? baWorkingDaysInPeriod : fieldWorkingDaysInPeriod;
+    // BAs log daily shift attendance; TM/RSM/VSR log outlet visits — measure active field days fairly for both
+    const loggedDays = isBA
+      ? vStats?.attendanceDays.size ?? 0
+      : vStats?.activeFieldDays.size ?? 0;
+
+    if (u.is_active && isFieldRole) {
+      totalFieldDaysLogged += Math.min(expectedDays, loggedDays);
+      totalFieldDaysExpected += expectedDays;
+    }
+
     const attendancePct =
-      u.is_active && workingDaysInPeriod > 0
-        ? Math.min(100, Math.round((vStats.attendanceLogs / workingDaysInPeriod) * 100))
+      u.is_active && expectedDays > 0
+        ? Math.min(100, Math.round((loggedDays / expectedDays) * 100))
         : 0;
 
     return {
@@ -506,13 +616,13 @@ export async function fetchTeamActivityData(
       role: formatRoleName(u.role_key),
       roleKey: u.role_key,
       region: u.region || "National",
-      revenue: sStats.revenue,
-      salesCount: sStats.salesCount,
+      revenue: sStats?.revenue ?? 0,
+      salesCount: sStats?.txnKeys.size ?? 0,
       attendancePercent: attendancePct,
-      shiftsLogged: vStats.attendanceLogs,
-      shiftsExpected: workingDaysInPeriod,
-      visitsCompleted: vStats.completed,
-      visitsTotal: vStats.total,
+      shiftsLogged: loggedDays,
+      shiftsExpected: expectedDays,
+      visitsCompleted: vStats?.completed ?? 0,
+      visitsTotal: vStats?.total ?? 0,
       status: u.is_active ? "Active" : "Inactive",
       avatarUrl: u.avatar_url,
     };
@@ -521,11 +631,11 @@ export async function fetchTeamActivityData(
   // 6. Build Sales Target Summary from filtered Supabase targets & staff (handles both Bottles & Cases)
   const staffTargetMap = new Map<string, { qty: number; isBottleUnit: boolean }>();
   filteredTargetsData.forEach((t) => {
-    const repName = (t.salesRep?.name || t.salesRep?.id || "").trim().toLowerCase();
-    if (repName) {
-      const prev = staffTargetMap.get(repName) || { qty: 0, isBottleUnit: false };
+    const repKey = resolveCanonicalStaffId(t.salesRep?.id, t.salesRep?.name);
+    if (repKey && repKey !== "unknown") {
+      const prev = staffTargetMap.get(repKey) || { qty: 0, isBottleUnit: false };
       const unitStr = (t.unit || "").toLowerCase();
-      staffTargetMap.set(repName, {
+      staffTargetMap.set(repKey, {
         qty: prev.qty + Number(t.targetQuantity ?? 0),
         isBottleUnit: prev.isBottleUnit || unitStr.includes("bottle"),
       });
@@ -533,13 +643,15 @@ export async function fetchTeamActivityData(
   });
 
   const salesSummaries: SalesTargetSummary[] = filteredStaffUsers.map((u) => {
-    const staffKeyName = (u.name || "").trim().toLowerCase();
-    const sStats = staffSalesMap.get(staffKeyName) || staffSalesMap.get((u.id || "").trim().toLowerCase()) || { revenue: 0, salesCount: 0, bottles: 0, cases: 0 };
-    const targetInfo = staffTargetMap.get(staffKeyName);
+    const staffKeyId = (u.id || "").trim().toLowerCase();
+    const sStats = staffSalesMap.get(staffKeyId);
+    const targetInfo = staffTargetMap.get(staffKeyId);
     const targetQty = targetInfo?.qty || 0;
-    const isBaOrBottleTarget = u.role_key === "brand_ambassador" || Boolean(targetInfo?.isBottleUnit);
+    const isBaOrBottleTarget = isBrandAmbassadorRole(u.role_key) || Boolean(targetInfo?.isBottleUnit);
+    const bottlesSold = sStats?.bottles ?? 0;
+    const casesSold = sStats?.cases ?? 0;
     // Match actual units to target units so Brand Ambassadors (Bottles) are not scored against 0 Cases
-    const actualUnits = isBaOrBottleTarget ? sStats.bottles + sStats.cases : sStats.cases;
+    const actualUnits = isBaOrBottleTarget ? bottlesSold + casesSold : casesSold;
     const variance = actualUnits - targetQty;
     const attainment = targetQty > 0 ? Math.round((actualUnits / targetQty) * 1000) / 10 : 0;
 
@@ -548,13 +660,14 @@ export async function fetchTeamActivityData(
       name: u.name,
       role: formatRoleName(u.role_key),
       region: u.region || "National",
+      unitLabel: isBaOrBottleTarget ? "bottles" : "cases",
       totalSalesCases: actualUnits,
       totalTargetCases: targetQty,
       varianceCases: variance,
       attainmentPercent: attainment,
-      totalRevenue: sStats.revenue,
-      bottlesSold: sStats.bottles,
-      casesSold: sStats.cases,
+      totalRevenue: sStats?.revenue ?? 0,
+      bottlesSold,
+      casesSold,
     };
   });
 
@@ -564,20 +677,20 @@ export async function fetchTeamActivityData(
     formattedDate: string;
     dayOfWeek: string;
     attendanceCount: number;
-    salesCount: number;
+    salesTxnKeys: Set<string>;
     revenue: number;
     visitsCount: number;
     successfulVisitsCount: number;
   }>();
 
-  const startDateObj = new Date(start);
-  const endDateObj = new Date(end);
+  const startDateObj = parseLocalYmd(start);
+  const endDateObj = parseLocalYmd(end);
   const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-  // Initialize day rows for the range
+  // Initialize day rows for the range (local date arithmetic — no UTC drift)
   const currDay = new Date(endDateObj);
   while (currDay >= startDateObj) {
-    const dateIso = currDay.toISOString().split("T")[0];
+    const dateIso = formatLocalYmd(currDay);
     const formattedDate = currDay.toLocaleDateString("en-US", { month: "short", day: "2-digit" });
     const dayOfWeek = dayNames[currDay.getDay()];
 
@@ -586,7 +699,7 @@ export async function fetchTeamActivityData(
       formattedDate,
       dayOfWeek,
       attendanceCount: 0,
-      salesCount: 0,
+      salesTxnKeys: new Set<string>(),
       revenue: 0,
       visitsCount: 0,
       successfulVisitsCount: 0,
@@ -600,7 +713,7 @@ export async function fetchTeamActivityData(
     const sDate = (s.sale_date || (s.created_at ? s.created_at.split("T")[0] : "")).slice(0, 10);
     if (dailyMap.has(sDate)) {
       const dRec = dailyMap.get(sDate)!;
-      dRec.salesCount += 1;
+      dRec.salesTxnKeys.add(getSaleGroupKey(s));
       dRec.revenue += Number(s.total_amount ?? 0);
     }
   });
@@ -622,14 +735,15 @@ export async function fetchTeamActivityData(
   });
 
   const dailySummaries: DailyActivitySummary[] = Array.from(dailyMap.values()).map((d) => {
-    const isWeekend = d.dayOfWeek === "Sat" || d.dayOfWeek === "Sun";
+    const salesCount = d.salesTxnKeys.size;
+    const isSunday = d.dayOfWeek === "Sun";
     let attStatus: DailyActivitySummary["attendanceStatus"] = "-";
-    if (d.attendanceCount > 0) {
+    if (d.attendanceCount > 0 || d.visitsCount > 0) {
       attStatus = "Present";
-    } else if (isWeekend) {
-      attStatus = "Off";
-    } else if (d.salesCount > 0 || d.visitsCount > 0) {
+    } else if (salesCount > 0) {
       attStatus = "Partial";
+    } else if (isSunday) {
+      attStatus = "Off";
     }
 
     const successRate = d.visitsCount > 0
@@ -637,7 +751,14 @@ export async function fetchTeamActivityData(
       : 0;
 
     return {
-      ...d,
+      date: d.date,
+      formattedDate: d.formattedDate,
+      dayOfWeek: d.dayOfWeek,
+      attendanceCount: d.attendanceCount,
+      salesCount,
+      revenue: d.revenue,
+      visitsCount: d.visitsCount,
+      successfulVisitsCount: d.successfulVisitsCount,
       attendanceStatus: attStatus,
       successRate,
     };
@@ -645,7 +766,7 @@ export async function fetchTeamActivityData(
 
   // 8. Compute Overall Aggregate Metrics strictly from FILTERED data so KPI cards always match the table
   const totalRevenue = filteredSalesData.reduce((sum, s) => sum + Number(s.total_amount ?? 0), 0);
-  const totalSalesCount = filteredSalesData.length;
+  const distinctSalesTxns = new Set(filteredSalesData.map((s) => getSaleGroupKey(s))).size;
   const totalUnitsMoved = filteredSalesData.reduce((sum, s) => sum + Number(s.quantity ?? 0), 0);
   const bottlesCount = filteredSalesData
     .filter((s) => s.unit_type !== 2)
@@ -655,7 +776,6 @@ export async function fetchTeamActivityData(
     .reduce((sum, s) => sum + Number(s.quantity ?? 0), 0);
 
   const activeStaff = filteredStaffUsers.filter((u) => u.is_active);
-  const attendanceLogsCount = filteredVisitsData.filter((v) => v.type === "attendance").length;
   const outletVisits = filteredVisitsData.filter((v) => v.type !== "attendance");
   const successfulVisits = outletVisits.filter(
     (v) => v.status === "Completed" || v.outcome === "Successful"
@@ -671,21 +791,20 @@ export async function fetchTeamActivityData(
     ? Math.round((totalSalesCases / totalTargetCases) * 1000) / 10
     : 0;
 
-  const expectedTotalShifts = activeStaff.length * workingDaysInPeriod;
   const attendanceRate =
-    expectedTotalShifts > 0
-      ? Math.min(100, Math.round((attendanceLogsCount / expectedTotalShifts) * 100))
+    totalFieldDaysExpected > 0
+      ? Math.min(100, Math.round((totalFieldDaysLogged / totalFieldDaysExpected) * 100))
       : 0;
 
   const metrics: TeamActivityMetrics = {
     totalRevenue,
-    salesCount: totalSalesCount,
+    salesCount: distinctSalesTxns,
     unitsMovedTotal: totalUnitsMoved,
     bottlesCount,
     casesCount,
     attendanceRatePercent: attendanceRate,
-    shiftsCompleted: attendanceLogsCount,
-    shiftsTotal: expectedTotalShifts,
+    shiftsCompleted: totalFieldDaysLogged,
+    shiftsTotal: totalFieldDaysExpected,
     visitsCount: outletVisits.length,
     successfulVisitsCount: successfulVisits,
     visitSuccessRatePercent: visitSuccessRate,
@@ -761,11 +880,12 @@ export function exportTeamComparisonToCsv(team: TeamMemberComparison[], filename
 }
 
 export function exportSalesSummaryToCsv(sales: SalesTargetSummary[], filename = "Sales_Target_Summary.csv") {
-  const headers = ["Team Member", "Role", "Region", "Total Sales (Cases)", "Total Target (Cases)", "Variance (Cases)", "Attainment (%)", "Total Revenue (NGN)"];
+  const headers = ["Team Member", "Role", "Region", "Unit", "Total Sales", "Total Target", "Variance", "Attainment (%)", "Total Revenue (NGN)"];
   const rows = sales.map((s) => [
-    `"${s.name}"`,
-    `"${s.role}"`,
-    `"${s.region}"`,
+    `"${s.name.replace(/"/g, '""')}"`,
+    `"${s.role.replace(/"/g, '""')}"`,
+    `"${s.region.replace(/"/g, '""')}"`,
+    `"${s.unitLabel}"`,
     s.totalSalesCases,
     s.totalTargetCases,
     s.varianceCases,
@@ -777,12 +897,14 @@ export function exportSalesSummaryToCsv(sales: SalesTargetSummary[], filename = 
 }
 
 function downloadCsv(headers: string[], rows: (string | number)[][], filename: string) {
-  const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-  const encodedUri = encodeURI(csvContent);
+  const csvBody = "\uFEFF" + [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+  const blob = new Blob([csvBody], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.setAttribute("href", encodedUri);
-  link.setAttribute("download", filename);
+  link.href = url;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }

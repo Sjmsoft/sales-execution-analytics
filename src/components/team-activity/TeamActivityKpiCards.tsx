@@ -73,15 +73,15 @@ export default function TeamActivityKpiCards({
       {/* 3. Attendance */}
       <div className="ta-kpi-card">
         <div className="ta-kpi-top">
-          <span className="ta-kpi-label">Attendance</span>
-          <span className="ta-kpi-icon-pill" title="Staff shift attendance">
+          <span className="ta-kpi-label">Field Attendance</span>
+          <span className="ta-kpi-icon-pill" title="Active field days vs expected working days">
             <ClipboardCheck size={18} strokeWidth={2} />
           </span>
         </div>
         <div className="ta-kpi-bottom">
           <div className="ta-kpi-value">{metrics.attendanceRatePercent}%</div>
           <div className="ta-kpi-subtext">
-            <span>{metrics.shiftsCompleted}/{metrics.shiftsTotal} shifts</span>
+            <span>{metrics.shiftsCompleted}/{metrics.shiftsTotal} field days</span>
           </div>
         </div>
       </div>

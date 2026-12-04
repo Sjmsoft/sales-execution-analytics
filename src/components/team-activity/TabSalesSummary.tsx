@@ -1,7 +1,10 @@
 import { useState, useMemo } from "react";
 import { Download, Search } from "lucide-react";
 import type { SalesTargetSummary, TeamActivityMetrics } from "../../services/teamActivityService";
-import { exportSalesSummaryToCsv } from "../../services/teamActivityService";
+import {
+  exportSalesSummaryToCsv,
+  formatCurrencyNaira,
+} from "../../services/teamActivityService";
 
 interface TabSalesSummaryProps {
   salesSummaries: SalesTargetSummary[];
@@ -25,33 +28,59 @@ export default function TabSalesSummary({
     );
   }, [salesSummaries, search]);
 
+  const filteredTotals = useMemo(() => {
+    const totalSales = filtered.reduce((sum, s) => sum + s.totalSalesCases, 0);
+    const totalTarget = filtered.reduce((sum, s) => sum + s.totalTargetCases, 0);
+    const variance = totalSales - totalTarget;
+    const allBottles = filtered.length > 0 && filtered.every((s) => s.unitLabel === "bottles");
+    const allCases = filtered.length > 0 && filtered.every((s) => s.unitLabel === "cases");
+    const unitWord = allBottles ? "bottles" : allCases ? "cases" : "units";
+    return { totalSales, totalTarget, variance, unitWord };
+  }, [filtered]);
+
   const handleExportCsv = () => {
     exportSalesSummaryToCsv(filtered, "Sales_Target_Variance_Summary.csv");
   };
 
   return (
     <div>
-      {/* 3 Summary KPI Cards (Top of Tab 4 - Image 4) */}
+      {/* 3 Summary KPI Cards */}
       <div className="ta-target-kpi-grid">
         {/* Total Sales */}
         <div className="ta-target-kpi-card">
           <div className="ta-target-kpi-title">Total Sales</div>
-          <div className="ta-target-kpi-value">{metrics.totalSalesCases} cases</div>
-          <div className="ta-target-kpi-sub">Across {metrics.activeMembersCount} team members</div>
+          <div className="ta-target-kpi-value">
+            {filteredTotals.totalSales.toLocaleString()} {filteredTotals.unitWord}
+          </div>
+          <div className="ta-target-kpi-sub">
+            Across {filtered.length} team {filtered.length === 1 ? "member" : "members"}
+          </div>
         </div>
 
         {/* Total Target */}
         <div className="ta-target-kpi-card">
           <div className="ta-target-kpi-title">Total Target</div>
-          <div className="ta-target-kpi-value">{metrics.totalTargetCases} cases</div>
+          <div className="ta-target-kpi-value">
+            {filteredTotals.totalTarget.toLocaleString()} {filteredTotals.unitWord}
+          </div>
           <div className="ta-target-kpi-sub">For {metrics.dateRangeLabel}</div>
         </div>
 
         {/* Target Variance */}
         <div className="ta-target-kpi-card">
           <div className="ta-target-kpi-title">Target Variance</div>
-          <div className="ta-target-kpi-value variance-neg">
-            {metrics.targetVarianceCases > 0 ? `+${metrics.targetVarianceCases}` : metrics.targetVarianceCases} cases
+          <div
+            className={`ta-target-kpi-value ${
+              filteredTotals.variance < 0 ? "variance-neg" : ""
+            }`}
+            style={{
+              color: filteredTotals.variance >= 0 ? "#059669" : undefined,
+            }}
+          >
+            {filteredTotals.variance > 0
+              ? `+${filteredTotals.variance.toLocaleString()}`
+              : filteredTotals.variance.toLocaleString()}{" "}
+            {filteredTotals.unitWord}
           </div>
           <div className="ta-target-kpi-sub">Sold minus target</div>
         </div>
@@ -95,18 +124,20 @@ export default function TabSalesSummary({
           <table className="ta-table">
             <thead>
               <tr>
-                <th style={{ width: "24%" }}>Team member</th>
-                <th style={{ width: "22%" }}>Role</th>
-                <th style={{ width: "22%" }}>Region</th>
-                <th style={{ width: "12%", textAlign: "right" }}>Total sales</th>
-                <th style={{ width: "12%", textAlign: "right" }}>Total target</th>
-                <th style={{ width: "14%", textAlign: "right" }}>Variance</th>
+                <th style={{ width: "20%" }}>Team member</th>
+                <th style={{ width: "16%" }}>Role</th>
+                <th style={{ width: "15%" }}>Region</th>
+                <th style={{ width: "11%", textAlign: "right" }}>Total sales</th>
+                <th style={{ width: "11%", textAlign: "right" }}>Total target</th>
+                <th style={{ width: "11%", textAlign: "right" }}>Variance</th>
+                <th style={{ width: "8%", textAlign: "right" }}>Attain.</th>
+                <th style={{ width: "12%", textAlign: "right" }}>Revenue</th>
               </tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ textAlign: "center", padding: "40px", color: "#64748b" }}>
+                  <td colSpan={8} style={{ textAlign: "center", padding: "40px", color: "#64748b" }}>
                     No sales target records found.
                   </td>
                 </tr>
@@ -138,18 +169,30 @@ export default function TabSalesSummary({
 
                       {/* Total Sales */}
                       <td style={{ textAlign: "right", fontWeight: 700, color: "#1e293b", fontSize: "13px" }}>
-                        {item.totalSalesCases} cases
+                        {item.totalSalesCases.toLocaleString()} {item.unitLabel}
                       </td>
 
                       {/* Total Target */}
                       <td style={{ textAlign: "right", fontWeight: 600, color: "#475569", fontSize: "13px" }}>
-                        {item.totalTargetCases} cases
+                        {item.totalTargetCases.toLocaleString()} {item.unitLabel}
                       </td>
 
                       {/* Variance */}
                       <td style={{ textAlign: "right" }}>
                         <span className={`ta-variance-pill ${isNegative ? "negative" : "positive"}`}>
-                          {item.varianceCases > 0 ? `+${item.varianceCases}` : item.varianceCases} cases
+                          {item.varianceCases > 0 ? `+${item.varianceCases.toLocaleString()}` : item.varianceCases.toLocaleString()} {item.unitLabel}
+                        </span>
+                      </td>
+
+                      {/* Attainment % */}
+                      <td style={{ textAlign: "right", fontWeight: 600, fontSize: "13px", color: item.attainmentPercent >= 100 ? "#059669" : "#334155" }}>
+                        {item.totalTargetCases > 0 ? `${item.attainmentPercent}%` : "—"}
+                      </td>
+
+                      {/* Revenue */}
+                      <td style={{ textAlign: "right" }}>
+                        <span className="ta-amount-cell" style={{ fontSize: "13px" }}>
+                          {formatCurrencyNaira(item.totalRevenue)}
                         </span>
                       </td>
                     </tr>
