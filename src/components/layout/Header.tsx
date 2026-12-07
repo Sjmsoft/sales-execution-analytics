@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { LogOut, MapPin, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Download, WifiOff, Sun, Moon, KeyRound } from "lucide-react";
+import { LogOut, MapPin, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Download, Sun, Moon, KeyRound } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import BrandLogo3D from "../brand/BrandLogo3D";
 import { getUnreadMessagesCount, messagingEvents } from "../../services/messagingService";
 import NotificationCenter from "./NotificationCenter";
+import { HeaderSyncStatusPill } from "./OfflineSyncCenter";
 import { usePWA } from "../../hooks/usePWA";
 import { useAppearance } from "../../hooks/useAppearance";
 
@@ -40,7 +41,7 @@ export default function Header({
 }: HeaderProps) {
   const location = useLocation();
   const { staff, role, signOut } = useAuth();
-  const { isInstallable, isOffline, installApp } = usePWA();
+  const { isInstallable, installApp } = usePWA();
   const { resolvedTheme, setColorScheme } = useAppearance();
 
   const currentRouteMeta = useMemo(() => {
@@ -249,28 +250,8 @@ export default function Header({
           )}
         </Link>
 
-        {/* Offline Status Indicator */}
-        {isOffline && (
-          <span
-            className="pwa-offline-pill"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "4px 8px",
-              background: "#fef3c7",
-              border: "1px solid #fde68a",
-              color: "#92400e",
-              borderRadius: 20,
-              fontSize: "0.75rem",
-              fontWeight: 600,
-            }}
-            title="Working offline with cached data"
-          >
-            <WifiOff size={13} />
-            <span className="desktop-only">Offline</span>
-          </span>
-        )}
+        {/* Live Sync & Offline Queue Status Pill */}
+        <HeaderSyncStatusPill />
 
         {/* Install PWA Button */}
         {isInstallable && (

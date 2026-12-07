@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 import Sidebar from "./Sidebar";
 import Header from "./Header";
 import MobileNav from "./MobileNav";
+import OfflineSyncCenter from "./OfflineSyncCenter";
 import { CheckCircle2, X } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { navigationItems } from "../../config/navigation";
@@ -140,6 +141,8 @@ export default function AppLayout({ children }: AppLayoutProps) {
           sidebarCollapsed={desktopCollapsed}
           onToggleSidebar={toggleDesktopCollapsed}
         />
+
+        <OfflineSyncCenter />
 
         <main className={`app-content ${pathname.startsWith("/messages") ? "messages-route" : ""}`}>
           {loginSuccess && (

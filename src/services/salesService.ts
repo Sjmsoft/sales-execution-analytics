@@ -106,6 +106,9 @@ export function savePendingSales(items: any[]): void {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(STORAGE_KEY_PENDING_SALES, JSON.stringify(items));
     }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("penedge:sync-queue-updated"));
+    }
   } catch (e) {
     console.warn("savePendingSales notice:", e);
   }

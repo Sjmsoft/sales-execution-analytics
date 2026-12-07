@@ -201,6 +201,9 @@ export function savePendingVisits(items: any[]): void {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(STORAGE_KEY_PENDING_VISITS, JSON.stringify(items));
     }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("penedge:sync-queue-updated"));
+    }
   } catch (e) {
     console.warn("savePendingVisits notice:", e);
   }
@@ -219,6 +222,9 @@ export function savePendingCheckouts(items: any[]): void {
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(STORAGE_KEY_PENDING_CHECKOUTS, JSON.stringify(items));
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("penedge:sync-queue-updated"));
     }
   } catch (e) {
     console.warn("savePendingCheckouts notice:", e);
