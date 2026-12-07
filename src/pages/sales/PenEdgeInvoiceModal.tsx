@@ -372,11 +372,17 @@ const INVOICE_SCOPED_CSS = `
   }
 
   .pe-grand-total-box {
-    flex: 0 1 270px;
-    min-width: 220px;
-    padding-top: 14px;
-    margin-top: 28px;
+    flex: 0 1 290px;
+    min-width: 240px;
+    padding-top: 12px;
+    margin-top: 16px;
     border-top: 1.5px solid #222222;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .pe-total-summary-row {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
@@ -384,15 +390,62 @@ const INVOICE_SCOPED_CSS = `
   }
 
   .pe-grand-total-label {
-    font-size: 1.35rem;
+    font-size: 1.25rem;
     font-weight: 700;
     color: #000000 !important;
   }
 
   .pe-grand-total-amount {
-    font-size: 1.4rem;
+    font-size: 1.32rem;
     font-weight: 800;
     color: #000000 !important;
+    white-space: nowrap;
+  }
+
+  .pe-settlement-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    font-size: 0.92rem;
+  }
+
+  .pe-settlement-label {
+    font-weight: 600;
+    color: #334155 !important;
+  }
+
+  .pe-settlement-paid {
+    font-weight: 700;
+    color: #047857 !important;
+    white-space: nowrap;
+  }
+
+  .pe-settlement-balance-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 14px;
+    padding-top: 8px;
+    margin-top: 2px;
+    border-top: 1px solid #cbd5e1;
+    font-size: 0.98rem;
+  }
+
+  .pe-settlement-balance-label {
+    font-weight: 700;
+    color: #0f172a !important;
+  }
+
+  .pe-settlement-balance-due {
+    font-weight: 800;
+    color: #b91c1c !important;
+    white-space: nowrap;
+  }
+
+  .pe-settlement-balance-cleared {
+    font-weight: 800;
+    color: #047857 !important;
     white-space: nowrap;
   }
 
@@ -753,6 +806,7 @@ export function PenEdgeInvoiceModal({
   const [recipientLine2, setRecipientLine2] = useState(initialRecipientLine2);
   const [recipientPhone, setRecipientPhone] = useState(initialRecipientPhone);
   const [lineItems, setLineItems] = useState<InvoiceLineItem[]>(initialItems);
+  const [amountPaidValue, setAmountPaidValue] = useState<number>(combinedAmountPaid);
   const [bankName, setBankName] = useState("FCMB");
   const [accountName, setAccountName] = useState("Pen Edge Limited Account");
   const [accountNumber, setAccountNumber] = useState("2004372872");
@@ -769,12 +823,13 @@ export function PenEdgeInvoiceModal({
     }
   }, [initialRecipientLine1, initialRecipientLine2, initialRecipientPhone]);
 
-  // Keep line items synced when relatedSales updates (unless Admin is customizing)
+  // Keep line items & payment amount synced when relatedSales updates (unless Admin is customizing)
   useEffect(() => {
     if (!isCustomizing) {
       setLineItems(initialItems);
+      setAmountPaidValue(combinedAmountPaid);
     }
-  }, [initialItems, isCustomizing]);
+  }, [initialItems, combinedAmountPaid, isCustomizing]);
 
   // Strictly enforce that only Administrators can enter customization mode
   const canCustomize = Boolean(isAdmin && isCustomizing);
@@ -783,6 +838,8 @@ export function PenEdgeInvoiceModal({
     () => lineItems.reduce((sum, item) => sum + Number(item.total || 0), 0),
     [lineItems]
   );
+
+  const balanceDue = Math.max(0, grandTotal - amountPaidValue);
 
   // Ensure at least 4 ruled table rows (matching the attached PDF layout)
   const emptyRowCount = Math.max(0, 4 - lineItems.length);
@@ -1259,12 +1316,47 @@ export function PenEdgeInvoiceModal({
                   )}
                 </div>
 
-                {/* Total Block */}
+                {/* Total & Payment Breakdown Block */}
                 <div className="pe-grand-total-box">
-                  <span className="pe-grand-total-label">Total</span>
-                  <span className="pe-grand-total-amount">
-                    ₦{grandTotal.toLocaleString()}
-                  </span>
+                  <div className="pe-total-summary-row">
+                    <span className="pe-grand-total-label">Total</span>
+                    <span className="pe-grand-total-amount">
+                      ₦{grandTotal.toLocaleString()}
+                    </span>
+                  </div>
+
+                  <div className="pe-settlement-row">
+                    <span className="pe-settlement-label">Amount Paid</span>
+                    {canCustomize ? (
+                      <input
+                        type="number"
+                        min={0}
+                        className="pe-edit-input"
+                        value={amountPaidValue}
+                        onChange={(e) =>
+                          setAmountPaidValue(Math.max(0, Number(e.target.value) || 0))
+                        }
+                        style={{ width: "130px", textAlign: "right", fontWeight: 700 }}
+                      />
+                    ) : (
+                      <span className="pe-settlement-paid">
+                        ₦{amountPaidValue.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="pe-settlement-balance-row">
+                    <span className="pe-settlement-balance-label">Balance Due</span>
+                    <span
+                      className={
+                        balanceDue > 0
+                          ? "pe-settlement-balance-due"
+                          : "pe-settlement-balance-cleared"
+                      }
+                    >
+                      ₦{balanceDue.toLocaleString()}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -1358,16 +1450,16 @@ export function PenEdgeInvoiceModal({
             <strong
               style={{
                 color:
-                  combinedAmountPaid >= grandTotal && grandTotal > 0
+                  amountPaidValue >= grandTotal && grandTotal > 0
                     ? "#059669"
-                    : combinedAmountPaid > 0
+                    : amountPaidValue > 0
                     ? "#d97706"
                     : "#dc2626",
               }}
             >
-              {combinedAmountPaid >= grandTotal && grandTotal > 0
+              {amountPaidValue >= grandTotal && grandTotal > 0
                 ? "Paid"
-                : combinedAmountPaid > 0
+                : amountPaidValue > 0
                 ? "Partially Paid"
                 : "Credit (Unpaid)"}
             </strong>
