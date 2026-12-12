@@ -157,6 +157,7 @@ export default function Visits() {
   const [startDate, setStartDate] = useState(() => startOfCurrentMonthIsoDate());
   const [endDate, setEndDate] = useState(() => todayIsoDate());
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [hasRequestedList, setHasRequestedList] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [visitError, setVisitError] = useState("");
   const [checkoutSuccessMessage, setCheckoutSuccessMessage] = useState("");
@@ -327,6 +328,7 @@ export default function Visits() {
     setStartDate(startOfCurrentMonthIsoDate());
     setEndDate(todayIsoDate());
     setFilters(DEFAULT_FILTERS);
+    setHasRequestedList(false);
     setSelectedIds([]);
     setCurrentPage(1);
   };
@@ -345,6 +347,7 @@ export default function Visits() {
       setStartDate(startOfCurrentMonthIsoDate());
       setEndDate(today);
     }
+    setHasRequestedList(true);
     setCurrentPage(1);
   };
 
@@ -750,6 +753,7 @@ export default function Visits() {
   const isDateRangeFiltered = startDate !== currentMonthStart || endDate !== currentToday;
   const activeFiltersTotalCount = activeFiltersCount + (isDateRangeFiltered ? 1 : 0);
   const hasActiveFilters = activeFiltersTotalCount > 0;
+  const showTableRecords = hasRequestedList || hasActiveFilters;
 
   const selectedRoleLabel = useMemo(() => {
     if (filters.userRole === ALL.userRole) return "";
@@ -1054,16 +1058,19 @@ export default function Visits() {
                   <button
                     type="button"
                     className="date-apply-btn"
-                    onClick={reload}
+                    onClick={() => {
+                      setHasRequestedList(true);
+                      reload();
+                    }}
                     disabled={loading}
                   >
                     Apply Range
                   </button>
                   <button
                     type="button"
-                    className={`clear-filters-btn ${hasActiveFilters ? "active" : ""}`}
+                    className={`clear-filters-btn ${hasActiveFilters || hasRequestedList ? "active" : ""}`}
                     onClick={resetFilters}
-                    disabled={!hasActiveFilters}
+                    disabled={!hasActiveFilters && !hasRequestedList}
                     title="Clear all filters and reset start date to the 1st of the current month"
                   >
                     <RotateCcw size={13} />
@@ -1316,6 +1323,8 @@ export default function Visits() {
                   <strong className="selection-active-text">
                     {selectedIds.length} item{selectedIds.length > 1 ? "s" : ""} selected
                   </strong>
+                ) : !showTableRecords ? (
+                  <span>Select a filter, search, or click Apply Range above to view records.</span>
                 ) : (
                   <span>Showing sorted visit entries. Click headers to reorder.</span>
                 )}
@@ -1349,8 +1358,10 @@ export default function Visits() {
 
           {/* ── Table & Pagination Component ───────────────────────── */}
           <VisitsTable
-            visits={paginatedVisits}
-            allFilteredCount={sortedVisits.length}
+            visits={showTableRecords ? paginatedVisits : []}
+            allFilteredCount={showTableRecords ? sortedVisits.length : 0}
+            awaitingFilter={!showTableRecords}
+            totalAvailableCount={sortedVisits.length}
             selectedIds={selectedIds}
             onToggleSelected={toggleSelected}
             onToggleAll={toggleAllSelected}

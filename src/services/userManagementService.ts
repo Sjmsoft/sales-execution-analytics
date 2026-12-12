@@ -21,7 +21,7 @@ const provisioningClient = createClient(
 );
 
 /** Columns added by the user-management migration; may not exist on older databases. */
-const OPTIONAL_STAFF_COLUMNS = ["reports_to", "assigned_regions", "avatar_url", "role"] as const;
+const OPTIONAL_STAFF_COLUMNS = ["reports_to", "assigned_regions", "avatar_url", "role", "work_schedule_id"] as const;
 
 const ROLE_TO_LEGACY_NUM: Record<RoleKey, number> = {
   administrator: 1,
@@ -312,6 +312,7 @@ export type UserAccount = {
   reports_to_name?: string | null;
   is_active: boolean;
   avatar_url?: string | null;
+  work_schedule_id?: string | null;
   created_at: string;
 };
 
@@ -569,6 +570,7 @@ export async function loadUserAccounts(): Promise<UserAccount[]> {
 
   // Try the fully-migrated shape first, then progressively simpler selects.
   const attempts = [
+    `${baseColumns}, reports_to, assigned_regions, avatar_url, work_schedule_id, ${roleJoin}`,
     `${baseColumns}, reports_to, assigned_regions, avatar_url, ${roleJoin}`,
     `${baseColumns}, ${roleJoin}`,
     baseColumns,
@@ -643,6 +645,7 @@ export async function loadUserAccounts(): Promise<UserAccount[]> {
       reports_to_id: s.reports_to || null,
       is_active: s.is_active ?? true,
       avatar_url: s.avatar_url || null,
+      work_schedule_id: s.work_schedule_id || null,
       created_at: s.created_at || new Date().toISOString(),
     };
   });
@@ -793,6 +796,7 @@ export async function createUserAccount(
       reports_to: finalUser.reports_to_id || null,
       assigned_regions: finalUser.assigned_regions ?? [],
       avatar_url: finalUser.avatar_url || null,
+      work_schedule_id: finalUser.work_schedule_id || null,
       created_at: finalUser.created_at,
     };
     if (authUserId) {
@@ -954,6 +958,7 @@ export async function updateUserAccount(
       reports_to: finalUser.reports_to_id || null,
       assigned_regions: finalUser.assigned_regions ?? [],
       avatar_url: finalUser.avatar_url || null,
+      work_schedule_id: finalUser.work_schedule_id || null,
     };
 
     // Proactively ensure the calling admin's session is linked in staff before updating
@@ -990,6 +995,14 @@ export async function updateUserAccount(
         });
         if (!rpcErr && rpcData && (rpcData as any).success === true) {
           supabaseSynced = true;
+          try {
+            await supabase.rpc("assign_staff_work_schedule", {
+              p_staff_id: userId,
+              p_work_schedule_id: finalUser.work_schedule_id || null,
+            });
+          } catch {
+            // Non-blocking if migration not yet applied
+          }
         }
       } catch {
         // Fallback to upsert below
@@ -1544,36 +1557,6 @@ export async function sendPasswordResetEmail(email: string): Promise<{ success: 
           message: `Password reset email sent to ${email}.`,
         };
       }
-
-      // If Brevo's Authorised IPs blocked the Edge Function's cloud IPv6, relay the generated recovery link from the user's browser
-      if (
-        !fnErr &&
-        typedFn.clientRelay?.apiKey &&
-        typedFn.clientRelay?.payload
-      ) {
-        const relayRes = await fetch("https://api.brevo.com/v3/smtp/email", {
-          method: "POST",
-          headers: {
-            "api-key": typedFn.clientRelay.apiKey,
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify(typedFn.clientRelay.payload),
-        });
-
-        if (relayRes.ok) {
-          savePasswordResetRecord({
-            email: cleanEmail,
-            resetAt: new Date().toISOString(),
-            mustChangeOnLogin: false,
-            deliveryChannels: ["email_link"],
-          });
-          return {
-            success: true,
-            message: `Password reset email sent to ${email}.`,
-          };
-        }
-      }
     } catch {
       // fall through to Supabase Auth resetPasswordForEmail
     }
@@ -1679,25 +1662,6 @@ export async function sendLoginNotificationEmail(params: {
       };
     }
 
-    // Fallback: if Brevo Authorised IPs blocked the Edge Function cloud IPv6, relay from browser
-    if (!fnErr && typedFn.clientRelay?.apiKey && typedFn.clientRelay?.payload) {
-      const relayRes = await fetch("https://api.brevo.com/v3/smtp/email", {
-        method: "POST",
-        headers: {
-          "api-key": typedFn.clientRelay.apiKey,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(typedFn.clientRelay.payload),
-      });
-      if (relayRes.ok) {
-        return {
-          success: true,
-          message: `Login notification sent via Brevo to ${cleanEmail}.`,
-        };
-      }
-    }
-
     return {
       success: false,
       message: typedFn.error || fnErr?.message || "Could not dispatch login notification email.",
@@ -1755,24 +1719,6 @@ export async function sendTemporaryPasswordViaBrevo(params: {
           typedFn.message ||
           `Temporary password credentials emailed directly via Brevo to ${cleanEmail}.`,
       };
-    }
-
-    if (!fnErr && typedFn.clientRelay?.apiKey && typedFn.clientRelay?.payload) {
-      const relayRes = await fetch("https://api.brevo.com/v3/smtp/email", {
-        method: "POST",
-        headers: {
-          "api-key": typedFn.clientRelay.apiKey,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(typedFn.clientRelay.payload),
-      });
-      if (relayRes.ok) {
-        return {
-          success: true,
-          message: `Temporary password credentials emailed directly via Brevo to ${cleanEmail}.`,
-        };
-      }
     }
 
     return {

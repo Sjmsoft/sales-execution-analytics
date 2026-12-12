@@ -286,11 +286,23 @@ export default function OutletsMapView({
       marker.addListener("click", () => {
         setSelectedOutlet(outlet);
 
-        // Build InfoWindow Content
+        // Build InfoWindow Content (HTML-escaped to prevent stored XSS)
+        const esc = (v: unknown) =>
+          String(v ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+
         const managerName =
           outlet.assigned_manager && staffMap.has(outlet.assigned_manager)
             ? staffMap.get(outlet.assigned_manager)
             : outlet.assigned_manager || "Unassigned";
+
+        const safePhoneHref = outlet.contact_person_phone
+          ? outlet.contact_person_phone.replace(/[^0-9+*#()-]/g, "")
+          : "";
 
         const content = `
           <div style="font-family: Inter, system-ui, sans-serif; padding: 4px 2px; color: #17201d;">
@@ -303,18 +315,18 @@ export default function OutletsMapView({
               </span>
             </div>
             <h4 style="margin: 0 0 4px 0; font-size: 14px; font-weight: 700; color: #083e32;">
-              ${outlet.name}
+              ${esc(outlet.name)}
             </h4>
             <p style="margin: 0 0 6px 0; font-size: 11.5px; color: #4b5563; line-height: 1.35;">
-              📍 ${outlet.address || ""}${outlet.lga ? `, ${outlet.lga}` : ""}${outlet.state ? ` (${outlet.state})` : ""}
+              📍 ${esc(outlet.address || "")}${outlet.lga ? `, ${esc(outlet.lga)}` : ""}${outlet.state ? ` (${esc(outlet.state)})` : ""}
             </p>
             <div style="font-size: 11px; color: #64748b; margin-bottom: 8px; border-top: 1px solid #f1f5f9; padding-top: 5px;">
-              👤 Manager: <strong style="color: #1f2937;">${managerName}</strong>
-              ${outlet.contact_person_phone ? `<br/>📞 <a href="tel:${outlet.contact_person_phone}" style="color: #083e32; font-weight: 600; text-decoration: none;">${outlet.contact_person_phone}</a>` : ""}
+              👤 Manager: <strong style="color: #1f2937;">${esc(managerName)}</strong>
+              ${outlet.contact_person_phone ? `<br/>📞 <a href="tel:${esc(safePhoneHref)}" style="color: #083e32; font-weight: 600; text-decoration: none;">${esc(outlet.contact_person_phone)}</a>` : ""}
             </div>
             <div style="display: flex; gap: 6px; margin-top: 6px;">
               <a 
-                href="https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}" 
+                href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(String(lat))},${encodeURIComponent(String(lng))}" 
                 target="_blank" 
                 rel="noopener noreferrer"
                 style="flex: 1; text-align: center; background: #083e32; color: #ffffff; text-decoration: none; padding: 5px 8px; border-radius: 6px; font-size: 11px; font-weight: 600;"

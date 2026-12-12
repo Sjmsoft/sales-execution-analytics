@@ -146,7 +146,7 @@ export const DEFAULT_GEOFENCE_CONFIG: GeofenceIntegrationConfig = {
   apiKey: "",
   secretKey: "",
   environment: "production",
-  defaultRadiusMeters: 500,
+  defaultRadiusMeters: 175,
   enforcementMode: "strict",
   requireMockLocationCheck: true,
   maxAllowableAccuracyMeters: 120,
@@ -159,7 +159,12 @@ export function getGeofenceConfig(): GeofenceIntegrationConfig {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_GEOFENCE_CONFIG;
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_GEOFENCE_CONFIG, ...parsed };
+    const merged: GeofenceIntegrationConfig = { ...DEFAULT_GEOFENCE_CONFIG, ...parsed };
+    // Migrate legacy untouched 500m default down to the stricter 175m perimeter
+    if (merged.defaultRadiusMeters === 500 && !parsed?.radiusCustomized) {
+      merged.defaultRadiusMeters = 175;
+    }
+    return merged;
   } catch (err) {
     console.warn("Failed to load geofence config from localStorage:", err);
     return DEFAULT_GEOFENCE_CONFIG;

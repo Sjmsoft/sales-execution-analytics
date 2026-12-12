@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
+  Calendar,
   CalendarCheck,
   Camera,
   Check,
@@ -30,10 +31,13 @@ import { useUserLocation, type UserLiveLocation } from "../hooks/useUserLocation
 import { getOutlets, type Outlet } from "../services/referenceService";
 import {
   ActiveVisitExistsError,
+  checkDuplicateVisitPhoto,
   createVisit,
   getActiveVisit,
   getAllActiveVisits,
+  getVisits,
   checkOutVisit,
+  recordUsedVisitPhotoHash,
   uploadVisitSignOutPhoto,
   isUserAdminOrHR,
   type VisitRecord,
@@ -67,7 +71,6 @@ import {
   toErrorMessage,
   hasValidOutletCoords,
   formatDistance,
-  distanceInMeters,
 } from "./visits/visitsUtils";
 import {
   verifyGeofenceWithProvider,
@@ -79,8 +82,22 @@ import {
   getVisitOutcomes,
   type VisitOutcomeItem,
 } from "../services/visitOutcomeService";
-import { compressImageWithStats, formatBytes } from "../utils/imageCompression";
+import {
+  compressImageWithStats,
+  computeFileSha256,
+  formatBytes,
+} from "../utils/imageCompression";
+import {
+  DAY_OPTIONS,
+  getWorkSchedules,
+  computeWorkScheduleProgress,
+  toLocalYmd,
+  type WorkSchedule,
+} from "../services/workScheduleService";
 import "./CheckIn.css";
+
+/** Minimum dwell time (in seconds) required before a field rep can check out of an Outlet Trade Visit. */
+const MIN_OUTLET_DWELL_SECONDS = 180; // 3 minutes
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -482,6 +499,7 @@ export default function CheckIn() {
   const [checkoutOutcome, setCheckoutOutcome] = useState("");
   const [checkoutNotes, setCheckoutNotes] = useState("");
   const [checkoutPhoto, setCheckoutPhoto] = useState<File | null>(null);
+  const [checkoutPhotoHash, setCheckoutPhotoHash] = useState<string | null>(null);
   const [photoSource, setPhotoSource] = useState<"camera" | "upload" | null>(null);
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
   const [photoCompressionStats, setPhotoCompressionStats] = useState<{
@@ -494,6 +512,7 @@ export default function CheckIn() {
   async function handlePhotoCapture(file: File | null, source: "camera" | "upload" = "camera") {
     if (!file) {
       setCheckoutPhoto(null);
+      setCheckoutPhotoHash(null);
       setPhotoSource(null);
       setPhotoCompressionStats(null);
       return;
@@ -502,18 +521,48 @@ export default function CheckIn() {
     setIsCompressingPhoto(true);
     setPhotoSource(source);
     setPhotoCompressionStats(null);
+    setActionError("");
     try {
+      // 1. Compute SHA-256 of the raw captured image BEFORE watermarking/compression
+      const rawHash = await computeFileSha256(file);
+      if (staff?.id) {
+        const dup = await checkDuplicateVisitPhoto(staff.id, rawHash);
+        if (dup.isDuplicate) {
+          setCheckoutPhoto(null);
+          setCheckoutPhotoHash(null);
+          setPhotoSource(null);
+          setActionError(
+            `This exact photo was already used on a previous visit (${dup.previousOutlet || "earlier visit"}). Please capture a fresh live photo at ${checkInState?.outletName || "this outlet"}.`
+          );
+          return;
+        }
+      }
+
+      // 2. Compress & stamp live verification watermark (outlet, timestamp, GPS)
+      const coordsText =
+        checkInState?.latitude && checkInState?.longitude
+          ? `${Number(checkInState.latitude).toFixed(4)}, ${Number(checkInState.longitude).toFixed(4)}`
+          : userLocation
+          ? `${userLocation.latitude.toFixed(4)}, ${userLocation.longitude.toFixed(4)}`
+          : undefined;
+
       const result = await compressImageWithStats(file, {
         maxWidth: 1280,
         maxHeight: 1280,
         quality: 0.75,
         maxSizeMB: 0.45,
+        watermark: {
+          outletName: checkInState?.outletName || "Field Visit",
+          coords: coordsText,
+          staffName: staff?.name || undefined,
+        },
       });
       setCheckoutPhoto(result.file);
+      setCheckoutPhotoHash(rawHash);
       setPhotoCompressionStats({
         original: formatBytes(result.originalSize),
         compressed: formatBytes(result.compressedSize),
-        savings: result.savingsPercent > 0 ? `${result.savingsPercent}% saved` : "Optimized",
+        savings: result.savingsPercent > 0 ? `${result.savingsPercent}% saved` : "Watermarked & Optimized",
       });
     } catch (err) {
       console.warn("Photo compression fallback to original:", err);
@@ -574,6 +623,67 @@ export default function CheckIn() {
   const [adminSuccessNotice, setAdminSuccessNotice] = useState<string | null>(null);
   const [adminModalSearch, setAdminModalSearch] = useState("");
   const [adminModalTab, setAdminModalTab] = useState<"all" | "attendance" | "outlet">("all");
+
+  // My Work Schedule & Monthly Progress
+  const [workSchedules, setWorkSchedules] = useState<WorkSchedule[]>([]);
+  const [myMonthVisits, setMyMonthVisits] = useState<VisitRecord[]>([]);
+
+  useEffect(() => {
+    if (!staff?.id) return;
+    let cancelled = false;
+    async function loadScheduleProgressData() {
+      try {
+        const now = new Date();
+        const monthStart = toLocalYmd(new Date(now.getFullYear(), now.getMonth(), 1));
+        const monthEnd = toLocalYmd(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+        const [schedules, visits] = await Promise.all([
+          getWorkSchedules(),
+          getVisits(monthStart, monthEnd),
+        ]);
+        if (cancelled) return;
+        setWorkSchedules(schedules);
+        const staffNameLower = (staff?.name || "").trim().toLowerCase();
+        const mine = (visits || []).filter(
+          (v) =>
+            (v.staffId && v.staffId === staff?.id) ||
+            (!v.staffId && staffNameLower && (v.staff || "").trim().toLowerCase() === staffNameLower)
+        );
+        setMyMonthVisits(mine);
+      } catch (err) {
+        console.warn("Notice loading personal work schedule progress:", err);
+      }
+    }
+    void loadScheduleProgressData();
+    return () => {
+      cancelled = true;
+    };
+  }, [staff?.id, staff?.name, staff?.work_schedule_id, pageStatus]);
+
+  const myScheduleProgress = useMemo(() => {
+    if (!staff) return null;
+    const assignedSchedule =
+      staff.work_schedule_id
+        ? workSchedules.find((ws) => ws.id === staff.work_schedule_id) ?? null
+        : null;
+    const workedDates = myMonthVisits.map((v) => v.date).filter(Boolean);
+    const effectiveRoleKey =
+      role?.key ||
+      staff.assigned_role ||
+      (staff as any)?.user_roles?.key ||
+      "";
+    const now = new Date();
+    const monthStart = toLocalYmd(new Date(now.getFullYear(), now.getMonth(), 1));
+    const monthEnd = toLocalYmd(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+    const periodLabel = now.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+    return computeWorkScheduleProgress({
+      schedule: assignedSchedule,
+      roleKey: effectiveRoleKey,
+      startIso: monthStart,
+      endIso: monthEnd,
+      activeWorkDates: workedDates,
+      periodLabel,
+    });
+  }, [staff, role, workSchedules, myMonthVisits]);
 
   const loadAllActiveVisits = useCallback(async () => {
     if (!canAdminCheckOut) return;
@@ -818,13 +928,23 @@ export default function CheckIn() {
         }
       }
 
+      // Require genuine live device GPS coordinates — never substitute outlet coordinates when GPS fails!
+      if (!userCoords || !Number.isFinite(userCoords.latitude) || !Number.isFinite(userCoords.longitude)) {
+        setGpsStatus("error");
+        setVerifiedGpsData(null);
+        setGpsErrorMessage(
+          "Unable to acquire your live device GPS location. Please enable Location Services / GPS permission and tap Verify GPS again."
+        );
+        return null;
+      }
+
       const hasOutletGps = hasValidOutletCoords(selectedOutlet);
-      const outletLat = hasOutletGps ? Number(selectedOutlet.gpslatitude) : Number(userCoords?.latitude) || 6.5244;
-      const outletLng = hasOutletGps ? Number(selectedOutlet.gpslongitude) : Number(userCoords?.longitude) || 3.3792;
+      const outletLat = hasOutletGps ? Number(selectedOutlet.gpslatitude) : userCoords.latitude;
+      const outletLng = hasOutletGps ? Number(selectedOutlet.gpslongitude) : userCoords.longitude;
 
       // 3. Provider-backed geofence evaluation
       const providerCheck = await verifyGeofenceWithProvider({
-        userCoords: userCoords || { latitude: outletLat, longitude: outletLng, accuracy: 10 },
+        userCoords,
         outletCoords: {
           latitude: outletLat,
           longitude: outletLng,
@@ -832,13 +952,9 @@ export default function CheckIn() {
         outletName: selectedOutlet.name,
       });
 
-      const dist = hasOutletGps
-        ? providerCheck.distanceMeters
-        : userCoords
-          ? Math.round(distanceInMeters(userCoords, { latitude: outletLat, longitude: outletLng }))
-          : 0;
+      const dist = hasOutletGps ? providerCheck.distanceMeters : 0;
 
-      const allowedRadius = providerCheck.allowedRadiusMeters || 500;
+      const allowedRadius = providerCheck.allowedRadiusMeters || 175;
       const isWithinPerimeter = !hasOutletGps || dist <= allowedRadius;
 
       const verificationData: VerifiedGpsData = {
@@ -921,9 +1037,12 @@ export default function CheckIn() {
     try {
       const finalCoords = currentCoords;
 
-      const geoNotes = finalCoords?.providerName
+      const hasOutletCoords = hasValidOutletCoords(selectedOutlet);
+      const geoTag = finalCoords?.providerName
         ? `[Geofence: ${finalCoords.providerName} | Dist: ${finalCoords.distanceMeters ?? "0"}m | Sig: ${finalCoords.signature ?? "LIVE"}]`
-        : undefined;
+        : "";
+      const calTag = !hasOutletCoords ? "[Uncalibrated Outlet GPS]" : "";
+      const geoNotes = [geoTag, calTag].filter(Boolean).join(" ") || undefined;
 
       const effectiveVisitType: VisitType = isBA
         ? "attendance"
@@ -1022,8 +1141,22 @@ export default function CheckIn() {
       return;
     }
 
+    // Enforce 3-minute minimum dwell time for Outlet Trade Visits (non-Admin/HR)
+    const dwellRemainingSec =
+      checkInState.visitType === "outlet" && !canAdminCheckOut
+        ? Math.max(0, MIN_OUTLET_DWELL_SECONDS - elapsed)
+        : 0;
+    if (dwellRemainingSec > 0) {
+      const mins = Math.floor(dwellRemainingSec / 60);
+      const secs = dwellRemainingSec % 60;
+      setActionError(
+        `Minimum visit duration is 3 minutes. Please remain on site for ${mins}m ${String(secs).padStart(2, "0")}s before checking out.`
+      );
+      return;
+    }
+
     if (!checkoutPhoto) {
-      setActionError("Please capture or upload an evidence photo before checking out.");
+      setActionError("Please capture a live evidence photo before checking out.");
       return;
     }
 
@@ -1038,9 +1171,14 @@ export default function CheckIn() {
         outcome: checkoutOutcome.trim() || "Successful",
         notes: checkoutNotes.trim() || (checkInState.visitType === "attendance" ? "Shift completed" : "Visit completed"),
         photoPath,
+        photoHash: checkoutPhotoHash || undefined,
         staffId: staff?.id,
         checkOutAt: checkOutIso,
       });
+
+      if (staff?.id && checkoutPhotoHash) {
+        recordUsedVisitPhotoHash(staff.id, checkoutPhotoHash, checkInState.outletName);
+      }
 
       if (staff?.id) {
         try {
@@ -1079,6 +1217,7 @@ export default function CheckIn() {
       setPageStatus("checked-out");
       setCheckInState(null);
       setCheckoutPhoto(null);
+      setCheckoutPhotoHash(null);
       setPhotoSource(null);
       setPhotoCompressionStats(null);
       setCheckoutNotes("");
@@ -1186,6 +1325,257 @@ export default function CheckIn() {
           </button>
         </div>
       </div>
+
+      {/* ── My Work Schedule & Monthly Progress Card ── */}
+      {myScheduleProgress && (
+        <section
+          aria-label="My Work Schedule"
+          style={{
+            background: "#ffffff",
+            border: "1px solid #e2e8f0",
+            borderRadius: "14px",
+            padding: "16px 20px",
+            marginBottom: "16px",
+            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "10px",
+              marginBottom: "12px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              <div
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: "10px",
+                  background: "#ecfdf5",
+                  color: "#075544",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <Calendar size={18} />
+              </div>
+              <div>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: "14.5px", color: "#0f172a" }}>My Work Schedule</strong>
+                  <span
+                    style={{
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      color: "#475569",
+                      background: "#f1f5f9",
+                      padding: "2px 8px",
+                      borderRadius: "999px",
+                    }}
+                  >
+                    {myScheduleProgress.periodLabel}
+                  </span>
+                  {myScheduleProgress.schedule?.channel && (
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        color: "#065f46",
+                        background: "#d1fae5",
+                        padding: "2px 7px",
+                        borderRadius: "6px",
+                      }}
+                    >
+                      {myScheduleProgress.schedule.channel}
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: "12.5px", color: "#475569", marginTop: 2 }}>
+                  <strong style={{ color: "#075544" }}>{myScheduleProgress.scheduleName}</strong>
+                  {" • "}
+                  {myScheduleProgress.daysPerWeek} days/week
+                  {myScheduleProgress.isFallbackDaily && " (reverted to default daily schedule)"}
+                </div>
+              </div>
+            </div>
+
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "5px 11px",
+                borderRadius: "999px",
+                fontSize: "12px",
+                fontWeight: 600,
+                background: myScheduleProgress.isScheduledToday ? "#ecfdf5" : "#fffbeb",
+                color: myScheduleProgress.isScheduledToday ? "#065f46" : "#92400e",
+                border: myScheduleProgress.isScheduledToday
+                  ? "1px solid #a7f3d0"
+                  : "1px solid #fde68a",
+              }}
+            >
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  background: myScheduleProgress.isScheduledToday ? "#10b981" : "#f59e0b",
+                }}
+              />
+              {myScheduleProgress.isScheduledToday
+                ? "Scheduled Work Day"
+                : "Off-Schedule Day — Optional check-in still counts"}
+            </span>
+          </div>
+
+          {/* Weekly Day Pills */}
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginBottom: "14px" }}>
+            {DAY_OPTIONS.map((d) => {
+              const isScheduledDay = myScheduleProgress.workingDays.includes(d.day);
+              const isToday = new Date().getDay() === d.day;
+              return (
+                <span
+                  key={d.day}
+                  style={{
+                    fontSize: "11.5px",
+                    fontWeight: isScheduledDay ? 700 : 500,
+                    padding: "4px 10px",
+                    borderRadius: "7px",
+                    background: isScheduledDay ? "#075544" : "#f8fafc",
+                    color: isScheduledDay ? "#ffffff" : "#94a3b8",
+                    border: isToday
+                      ? "2px solid #f59e0b"
+                      : isScheduledDay
+                      ? "1px solid #075544"
+                      : "1px solid #e2e8f0",
+                  }}
+                  title={
+                    isToday
+                      ? `Today (${d.full}) — ${isScheduledDay ? "Scheduled" : "Off-schedule"}`
+                      : `${d.full} — ${isScheduledDay ? "Scheduled work day" : "Off day"}`
+                  }
+                >
+                  {d.short}
+                </span>
+              );
+            })}
+          </div>
+
+          {/* 3 KPI Metrics: Days Required | Days Done | Balance Days */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+              gap: "10px",
+              marginBottom: "12px",
+            }}
+          >
+            <div
+              style={{
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                borderRadius: "10px",
+                padding: "10px 14px",
+              }}
+            >
+              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                Days Required
+              </div>
+              <div style={{ fontSize: "22px", fontWeight: 800, color: "#0f172a", marginTop: 2 }}>
+                {myScheduleProgress.daysRequired}
+              </div>
+              <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                Scheduled in {myScheduleProgress.periodLabel.split(" ")[0]}
+              </div>
+            </div>
+
+            <div
+              style={{
+                background: "#ecfdf5",
+                border: "1px solid #a7f3d0",
+                borderRadius: "10px",
+                padding: "10px 14px",
+              }}
+            >
+              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#065f46", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                Days Done
+              </div>
+              <div style={{ fontSize: "22px", fontWeight: 800, color: "#047857", marginTop: 2 }}>
+                {myScheduleProgress.daysDone}
+              </div>
+              <div style={{ fontSize: "11.5px", color: "#065f46" }}>
+                {myScheduleProgress.extraDaysDone > 0
+                  ? `${myScheduleProgress.scheduledDaysDone} scheduled + ${myScheduleProgress.extraDaysDone} extra`
+                  : "Verified check-in days"}
+              </div>
+            </div>
+
+            <div
+              style={{
+                background: myScheduleProgress.balanceDays === 0 ? "#ecfdf5" : "#fffbeb",
+                border: myScheduleProgress.balanceDays === 0 ? "1px solid #a7f3d0" : "1px solid #fde68a",
+                borderRadius: "10px",
+                padding: "10px 14px",
+              }}
+            >
+              <div
+                style={{
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  color: myScheduleProgress.balanceDays === 0 ? "#065f46" : "#92400e",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.03em",
+                }}
+              >
+                Balance Days
+              </div>
+              <div
+                style={{
+                  fontSize: "22px",
+                  fontWeight: 800,
+                  color: myScheduleProgress.balanceDays === 0 ? "#047857" : "#b45309",
+                  marginTop: 2,
+                }}
+              >
+                {myScheduleProgress.balanceDays}
+              </div>
+              <div
+                style={{
+                  fontSize: "11.5px",
+                  color: myScheduleProgress.balanceDays === 0 ? "#065f46" : "#92400e",
+                }}
+              >
+                {myScheduleProgress.balanceDays === 0 ? "Monthly target met!" : "Days remaining"}
+              </div>
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569", marginBottom: 4 }}>
+              <span>Monthly schedule completion</span>
+              <strong style={{ color: "#075544" }}>{myScheduleProgress.completionPct}%</strong>
+            </div>
+            <div style={{ height: 7, borderRadius: 999, background: "#e2e8f0", overflow: "hidden" }}>
+              <div
+                style={{
+                  height: "100%",
+                  width: `${Math.min(100, myScheduleProgress.completionPct)}%`,
+                  borderRadius: 999,
+                  background: myScheduleProgress.completionPct >= 100 ? "#059669" : "#075544",
+                  transition: "width 0.3s ease",
+                }}
+              />
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ── Admin & HR Check-Out Control Strip ── */}
       {canAdminCheckOut && (
@@ -1403,7 +1793,9 @@ export default function CheckIn() {
               <div className="checkin-field-label">
                 <span>Sign-Off Evidence Photo <span className="req">*</span></span>
                 <span style={{ fontSize: 11.5, fontWeight: 500, color: "#64748b" }}>
-                  Auto-compressed before upload
+                  {canAdminCheckOut
+                    ? "Live camera or gallery (Admin/HR) · Watermarked"
+                    : "Live camera capture required · Auto-watermarked"}
                 </span>
               </div>
               <div className="checkin-photo-capture-box">
@@ -1412,10 +1804,10 @@ export default function CheckIn() {
                     <Camera size={16} />
                     <span>
                       {isCompressingPhoto && photoSource === "camera"
-                        ? "Compressing..."
+                        ? "Watermarking & Compressing..."
                         : checkoutPhoto && photoSource === "camera"
-                          ? "Retake Photo"
-                          : "Capture Photo (Camera)"}
+                          ? "Retake Live Photo"
+                          : "Capture Live Photo (Camera)"}
                     </span>
                     <input
                       type="file"
@@ -1431,27 +1823,29 @@ export default function CheckIn() {
                     />
                   </label>
 
-                  <label className={`checkin-photo-btn checkin-photo-btn-upload ${photoSource === "upload" && checkoutPhoto ? "active-source" : ""}`}>
-                    <Upload size={16} />
-                    <span>
-                      {isCompressingPhoto && photoSource === "upload"
-                        ? "Compressing..."
-                        : checkoutPhoto && photoSource === "upload"
-                          ? "Change Uploaded Photo"
-                          : "Upload Photo"}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      style={{ display: "none" }}
-                      disabled={isCompressingPhoto}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) void handlePhotoCapture(file, "upload");
-                        e.currentTarget.value = "";
-                      }}
-                    />
-                  </label>
+                  {canAdminCheckOut && (
+                    <label className={`checkin-photo-btn checkin-photo-btn-upload ${photoSource === "upload" && checkoutPhoto ? "active-source" : ""}`}>
+                      <Upload size={16} />
+                      <span>
+                        {isCompressingPhoto && photoSource === "upload"
+                          ? "Compressing..."
+                          : checkoutPhoto && photoSource === "upload"
+                            ? "Change Uploaded Photo"
+                            : "Upload Photo (Admin)"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        style={{ display: "none" }}
+                        disabled={isCompressingPhoto}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void handlePhotoCapture(file, "upload");
+                          e.currentTarget.value = "";
+                        }}
+                      />
+                    </label>
+                  )}
                 </div>
 
                 {isCompressingPhoto && (
@@ -1494,24 +1888,76 @@ export default function CheckIn() {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleSubmitCheckOut}
-              disabled={pageStatus === "verifying-out" || !checkoutPhoto || isCompressingPhoto}
-              className={`checkin-checkout-submit-btn ${checkoutPhoto && !isCompressingPhoto && pageStatus !== "verifying-out" ? "ready" : "disabled"}`}
-            >
-              {pageStatus === "verifying-out" ? (
+            {(() => {
+              const dwellRemaining =
+                checkInState.visitType === "outlet" && !canAdminCheckOut
+                  ? Math.max(0, MIN_OUTLET_DWELL_SECONDS - elapsed)
+                  : 0;
+              const dwellMins = Math.floor(dwellRemaining / 60);
+              const dwellSecs = dwellRemaining % 60;
+              const isCheckoutBlocked =
+                pageStatus === "verifying-out" ||
+                !checkoutPhoto ||
+                isCompressingPhoto ||
+                dwellRemaining > 0;
+
+              return (
                 <>
-                  <RefreshCw size={18} className="animate-spin" />
-                  <span>Finalizing Check-Out...</span>
+                  {dwellRemaining > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "9px 12px",
+                        borderRadius: 8,
+                        background: "#fffbeb",
+                        border: "1px solid #fde68a",
+                        color: "#92400e",
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <Clock size={15} style={{ flexShrink: 0 }} />
+                      <span>
+                        Minimum 3-minute visit dwell time active — check-out unlocks in{" "}
+                        <strong>
+                          {dwellMins}m {String(dwellSecs).padStart(2, "0")}s
+                        </strong>
+                        .
+                      </span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleSubmitCheckOut}
+                    disabled={isCheckoutBlocked}
+                    className={`checkin-checkout-submit-btn ${!isCheckoutBlocked ? "ready" : "disabled"}`}
+                  >
+                    {pageStatus === "verifying-out" ? (
+                      <>
+                        <RefreshCw size={18} className="animate-spin" />
+                        <span>Finalizing Check-Out...</span>
+                      </>
+                    ) : dwellRemaining > 0 ? (
+                      <>
+                        <Clock size={18} />
+                        <span>
+                          Check-Out Unlocks in {dwellMins}m {String(dwellSecs).padStart(2, "0")}s
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 size={18} />
+                        <span>Confirm & Complete Check-Out</span>
+                      </>
+                    )}
+                  </button>
                 </>
-              ) : (
-                <>
-                  <CheckCircle2 size={18} />
-                  <span>Confirm & Complete Check-Out</span>
-                </>
-              )}
-            </button>
+              );
+            })()}
           </div>
         </div>
       )}

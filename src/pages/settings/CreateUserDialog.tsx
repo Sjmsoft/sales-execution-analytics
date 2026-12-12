@@ -13,7 +13,15 @@ import {
   Check,
   ArrowRight,
   Trash2,
+  Calendar,
 } from "lucide-react";
+import { useAuth } from "../../context/AuthContext";
+import {
+  getWorkSchedules,
+  canManageWorkSchedules,
+  formatWorkingDaysShort,
+  type WorkSchedule,
+} from "../../services/workScheduleService";
 import {
   SYSTEM_ROLES,
   AVAILABLE_REGIONS,
@@ -35,6 +43,9 @@ export function CreateUserDialog({
   onCreate,
   onClose,
 }: CreateUserDialogProps) {
+  const { staff: currentStaff, role: currentRole } = useAuth();
+  const canAssignSchedule = canManageWorkSchedules(currentStaff, currentRole);
+
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -42,6 +53,8 @@ export function CreateUserDialog({
   const [assignedRegions, setAssignedRegions] = useState<string[]>(["Lagos Island"]);
   const [reportsToId, setReportsToId] = useState<string>("");
   const [team, setTeam] = useState("");
+  const [workScheduleId, setWorkScheduleId] = useState<string>("");
+  const [workSchedules, setWorkSchedules] = useState<WorkSchedule[]>([]);
   const [tempPassword, setTempPassword] = useState("Penedge2026!");
   const [showPassword, setShowPassword] = useState(true);
   const [copiedPassword, setCopiedPassword] = useState(false);
@@ -53,6 +66,7 @@ export function CreateUserDialog({
 
   useEffect(() => {
     void getRegions().then(setConfiguredRegions).catch(console.error);
+    void getWorkSchedules().then(setWorkSchedules).catch(console.error);
   }, []);
 
   const regionOptions = useMemo(() => {
@@ -192,6 +206,7 @@ export function CreateUserDialog({
       assigned_regions: isNationalRole ? [] : assignedRegions,
       reports_to_id: roleKey === "administrator" ? null : reportsToId || null,
       team: team.trim() || "Field Operations",
+      work_schedule_id: workScheduleId || null,
       is_active: isActive,
       avatar_url: avatarUrl,
       created_at: new Date().toISOString(),
@@ -525,6 +540,53 @@ export function CreateUserDialog({
               </div>
             </div>
           )}
+
+          {/* Work Schedule Assignment (HR / Admin / NSM) */}
+          <div className="user-form-section">
+            <label
+              htmlFor="create-work-schedule-select"
+              className="user-field-label"
+              style={{ display: "flex", alignItems: "center", gap: "6px" }}
+            >
+              <Calendar size={14} style={{ color: "#075544" }} />
+              <span>Assigned Work Schedule</span>
+            </label>
+            <div className="user-select-wrap">
+              <select
+                id="create-work-schedule-select"
+                className="user-modal-select"
+                value={workScheduleId}
+                onChange={(e) => setWorkScheduleId(e.target.value)}
+                disabled={!canAssignSchedule}
+              >
+                <option value="">Daily Schedule (Default — No custom schedule)</option>
+                {workSchedules
+                  .filter((ws) => ws.is_active !== false)
+                  .map((ws) => (
+                    <option key={ws.id} value={ws.id}>
+                      {ws.name} — {ws.days_per_week}d/wk{ws.channel ? ` (${ws.channel})` : ""}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            {(() => {
+              const chosen = workSchedules.find((w) => w.id === workScheduleId);
+              if (chosen) {
+                return (
+                  <p className="user-field-hint" style={{ marginTop: 4, color: "#065f46" }}>
+                    Scheduled days: <strong>{formatWorkingDaysShort(chosen.working_days)}</strong> ({chosen.days_per_week} days/week). Staff may still work extra off-schedule days if needed.
+                  </p>
+                );
+              }
+              return (
+                <p className="user-field-hint" style={{ marginTop: 4 }}>
+                  {canAssignSchedule
+                    ? "Leave on Daily Schedule to revert to role default working days, or select a specific roster schedule."
+                    : "Only HR, Admin, or NSM can assign or modify work schedules."}
+                </p>
+              );
+            })()}
+          </div>
 
           {/* Initial password */}
           <div className="user-form-section">

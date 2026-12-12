@@ -359,112 +359,8 @@ export async function saveBrevoEmailConfig(
 }
 
 /**
- * Fetches Brevo dispatch credentials via the authenticated-only RPC when the Edge Function's
- * rotating cloud IPv6 address is blocked by Brevo's "Authorised IPs" security filter.
- */
-async function fetchAuthenticatedBrevoKey(
-  overrideKey?: string
-): Promise<string> {
-  if (overrideKey && overrideKey.trim()) return overrideKey.trim();
-  try {
-    const { data, error } = await (supabase as any).rpc(
-      "get_brevo_dispatch_credentials"
-    );
-    if (!error && data && typeof data.brevo_api_key === "string") {
-      return data.brevo_api_key.trim();
-    }
-  } catch {
-    // ignore
-  }
-  return "";
-}
-
-async function directBrevoSend(params: {
-  apiKey: string;
-  senderName: string;
-  senderEmail: string;
-  toEmail: string;
-  recipientName?: string;
-  ccEmail?: string;
-  bccEmail?: string;
-  replyToEmail?: string;
-  replyToName?: string;
-  subject: string;
-  html: string;
-  text: string;
-  tags?: string[];
-  attachments?: Array<{ name: string; content: string }>;
-}): Promise<{ ok: boolean; messageId?: string | null; error?: string }> {
-  const payload: Record<string, unknown> = {
-    sender: {
-      name: params.senderName || "Pen Edge Limited",
-      email: params.senderEmail || "invoices@penedgelimited.com",
-    },
-    to: [
-      {
-        email: params.toEmail,
-        name: params.recipientName || params.toEmail.split("@")[0],
-      },
-    ],
-    subject: params.subject,
-    htmlContent: params.html,
-    textContent: params.text,
-    tags: params.tags || ["sales-invoice"],
-  };
-
-  if (
-    params.ccEmail &&
-    params.ccEmail.toLowerCase() !== params.toEmail.toLowerCase()
-  ) {
-    payload.cc = [{ email: params.ccEmail }];
-  }
-  if (
-    params.bccEmail &&
-    isValidEmailAddress(params.bccEmail) &&
-    params.bccEmail.toLowerCase() !== params.toEmail.toLowerCase() &&
-    params.bccEmail.toLowerCase() !== (params.ccEmail || "").toLowerCase()
-  ) {
-    payload.bcc = [{ email: params.bccEmail }];
-  }
-  if (params.replyToEmail && isValidEmailAddress(params.replyToEmail)) {
-    payload.replyTo = {
-      email: params.replyToEmail,
-      name: params.replyToName || params.senderName || "Pen Edge Limited",
-    };
-  }
-  if (params.attachments && params.attachments.length > 0) {
-    payload.attachment = params.attachments;
-  }
-
-  const res = await fetch("https://api.brevo.com/v3/smtp/email", {
-    method: "POST",
-    headers: {
-      "api-key": params.apiKey,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    return {
-      ok: false,
-      error:
-        (data as { message?: string })?.message ||
-        `Brevo API returned HTTP ${res.status}. Verify "${params.senderEmail}" is an active sender in Brevo.`,
-    };
-  }
-  return {
-    ok: true,
-    messageId: (data as { messageId?: string })?.messageId || null,
-  };
-}
-
-/**
- * Verifies the Brevo connection server-side via the send-sales-invoice Edge Function,
- * automatically falling back to authenticated browser verification if Brevo's Authorised IPs
- * setting blocks Supabase Edge Functions' rotating cloud IPv6 addresses.
+ * Verifies the Brevo connection strictly server-side via the send-sales-invoice Edge Function.
+ * The Brevo API key is never fetched into or used by the browser.
  */
 export async function verifyBrevoConnection(
   apiKeyOverride?: string
@@ -481,10 +377,6 @@ export async function verifyBrevoConnection(
     );
 
     const res = data as BrevoConnectionVerifyResult | null;
-    const msgLower = (res?.message || error?.message || "").toLowerCase();
-    const isCloudIpBlocked =
-      msgLower.includes("unrecognised ip") ||
-      msgLower.includes("authorised_ips");
 
     if (!error && res && res.success) {
       return {
@@ -500,83 +392,13 @@ export async function verifyBrevoConnection(
       };
     }
 
-    if (error || isCloudIpBlocked || !res?.success) {
-      const authKey = await fetchAuthenticatedBrevoKey(apiKeyOverride);
-      if (authKey) {
-        const [accRes, sendersRes] = await Promise.all([
-          fetch("https://api.brevo.com/v3/account", {
-            method: "GET",
-            headers: { "api-key": authKey, Accept: "application/json" },
-          }),
-          fetch("https://api.brevo.com/v3/senders", {
-            method: "GET",
-            headers: { "api-key": authKey, Accept: "application/json" },
-          }).catch(() => null),
-        ]);
-
-        const accData = await accRes.json().catch(() => ({}));
-        if (accRes.ok) {
-          let verifiedSenders: BrevoVerifiedSender[] = [];
-          if (sendersRes && sendersRes.ok) {
-            const sData = await sendersRes.json().catch(() => ({}));
-            const rawSenders = Array.isArray(
-              (sData as { senders?: unknown[] })?.senders
-            )
-              ? (sData as { senders: any[] }).senders
-              : [];
-            verifiedSenders = rawSenders
-              .filter((s) => s && s.email)
-              .map((s) => ({
-                id: Number(s.id || 0),
-                name: String(s.name || "Pen Edge Limited"),
-                email: String(s.email),
-                active: Boolean(s.active),
-              }));
-          }
-
-          const plans = Array.isArray((accData as { plan?: any[] })?.plan)
-            ? (accData as { plan: any[] }).plan
-            : [];
-          const primaryPlan = plans[0];
-
-          return {
-            success: true,
-            companyName:
-              (accData as { companyName?: string })?.companyName || undefined,
-            accountEmail:
-              (accData as { email?: string })?.email || undefined,
-            planType: primaryPlan?.type
-              ? String(primaryPlan.type).toUpperCase()
-              : "FREE / TRANSACTIONAL",
-            credits:
-              typeof primaryPlan?.credits === "number"
-                ? primaryPlan.credits
-                : null,
-            verifiedSenders,
-            message: `Connected to Brevo account ${
-              (accData as { email?: string })?.email || ""
-            }.`,
-          };
-        }
-
-        return {
-          success: false,
-          verifiedSenders: [],
-          message:
-            (accData as { message?: string })?.message ||
-            res?.message ||
-            "Brevo rejected the API key.",
-        };
-      }
-    }
-
     return {
       success: false,
       verifiedSenders: [],
       message:
         res?.message ||
         error?.message ||
-        "Unable to verify Brevo connection.",
+        "Unable to verify Brevo connection on the server.",
     };
   } catch (err) {
     return {
@@ -1123,40 +945,6 @@ export async function sendBrevoTestEmail(params: {
     };
   }
 
-  // Fallback to authenticated staff direct dispatch when Brevo's Authorised IPs blocks Edge Function IPv6
-  const authKey = await fetchAuthenticatedBrevoKey(params.config.brevoApiKey);
-  if (authKey) {
-    const direct = await directBrevoSend({
-      apiKey: authKey,
-      senderName: params.config.senderName.trim() || "Pen Edge Limited",
-      senderEmail: params.config.senderEmail.trim(),
-      toEmail: to,
-      recipientName: "Test Recipient",
-      subject: `[Test] Sales Invoice #${sampleInvoice.invoiceNumber} — Pen Edge Limited`,
-      html,
-      text,
-      tags: ["penedge-test-invoice"],
-      attachments,
-    });
-
-    if (direct.ok) {
-      return {
-        success: true,
-        provider: "Brevo",
-        messageId: direct.messageId || null,
-        message: `Test invoice email with receipt PDF delivered to ${to}!`,
-      };
-    }
-
-    return {
-      success: false,
-      message:
-        direct.error ||
-        serverRes.error ||
-        "Failed to send test invoice email.",
-    };
-  }
-
   return {
     success: false,
     message:
@@ -1246,56 +1034,22 @@ export async function sendSalesInvoiceEmail(
       isIpBlocked?: boolean;
     }) || {};
 
-  let messageId: string | null = serverErr.messageId || null;
-  let delivered = !error && serverErr.success === true;
+  const messageId: string | null = serverErr.messageId || null;
+  const delivered = !error && serverErr.success === true;
 
   if (!delivered) {
-    // Fallback to authenticated staff direct dispatch when Brevo's Authorised IPs blocks Edge Function IPv6
-    const authKey = await fetchAuthenticatedBrevoKey();
-    if (authKey) {
-      const direct = await directBrevoSend({
-        apiKey: authKey,
-        senderName: config.senderName || "Pen Edge Limited",
-        senderEmail: config.senderEmail || "invoices@penedgelimited.com",
-        toEmail,
-        recipientName: invoice.outletName,
-        ccEmail: ccEmail || undefined,
-        bccEmail: config.defaultBccEmail || undefined,
-        replyToEmail: effectiveReplyTo,
-        replyToName: params.senderRepName || invoice.salesRepName,
-        subject,
-        html,
-        text,
-        tags: ["sales-invoice", `inv-${invoice.invoiceNumber}`],
-        attachments: attachmentsPayload,
-      });
+    const isUnconfigured =
+      serverErr.code === "EMAIL_PROVIDER_NOT_CONFIGURED" ||
+      String(serverErr.error || error?.message || "").includes("503");
 
-      if (direct.ok) {
-        delivered = true;
-        messageId = direct.messageId || null;
-      } else {
-        return {
-          success: false,
-          message:
-            direct.error ||
-            serverErr.error ||
-            "Failed to send invoice email.",
-        };
-      }
-    } else {
-      const isUnconfigured =
-        serverErr.code === "EMAIL_PROVIDER_NOT_CONFIGURED" ||
-        String(serverErr.error || error?.message || "").includes("503");
-
-      return {
-        success: false,
-        unconfigured: isUnconfigured,
-        message:
-          serverErr.error ||
-          error?.message ||
-          "Email service is not configured yet. Ask an Administrator to save the Brevo API key in Settings.",
-      };
-    }
+    return {
+      success: false,
+      unconfigured: isUnconfigured,
+      message:
+        serverErr.error ||
+        error?.message ||
+        "Email service is not configured yet. Ask an Administrator to save the Brevo API key in Settings.",
+    };
   }
 
   recordLocalSentInvoice(saleKey, {

@@ -43,6 +43,7 @@ import {
   Copy,
   History,
   Fingerprint,
+  CalendarDays,
 } from "lucide-react";
 import {
   isBiometricSupported,
@@ -74,6 +75,8 @@ import { GeofencingSection } from "./settings/GeofencingSection";
 import { CommunicationsSection } from "./settings/CommunicationsSection";
 import { BrevoEmailSection } from "./settings/BrevoEmailSection";
 import { CompanyDetailsSection } from "./settings/CompanyDetailsSection";
+import { WorkSchedulesSection } from "./settings/WorkSchedulesSection";
+import { canManageWorkSchedules } from "../services/workScheduleService";
 import { SettingsSkeleton } from "../components/ui/Skeleton";
 import {
   getNotifications,
@@ -106,7 +109,8 @@ type TabId =
   | "geofencing"
   | "communications"
   | "brevoEmail"
-  | "companyDetails";
+  | "companyDetails"
+  | "workSchedules";
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 
@@ -154,6 +158,7 @@ const TAB_LABELS: Record<TabId, string> = {
   users: "User Management",
   roles: "Role Management",
   companyDetails: "Company Details",
+  workSchedules: "Work Schedules",
 };
 
 function SubnavButton({
@@ -276,10 +281,17 @@ function SaveBar({
 export default function Settings() {
   const { user, staff, role, loading: authLoading, refreshStaff, signOut } = useAuth();
   const isAdmin = isAdminRole(staff, role);
+  const canManageSchedules = canManageWorkSchedules(staff, role);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const rawParamTab = searchParams.get("tab");
   const accountTabs: TabId[] = ["profile", "security", "notifications", "appearance", "regional", "privacy"];
+
+  const isTabAllowed = (tab: TabId): boolean => {
+    if (accountTabs.includes(tab)) return true;
+    if (tab === "workSchedules") return canManageSchedules;
+    return isAdmin;
+  };
 
   const initialTab: TabId =
     rawParamTab === "drinkCategories" || rawParamTab === "productPricing"
@@ -287,7 +299,7 @@ export default function Settings() {
         ? "drinksAndProducts"
         : "security"
       : rawParamTab && rawParamTab in TAB_LABELS
-      ? !isAdmin && !accountTabs.includes(rawParamTab as TabId)
+      ? !isTabAllowed(rawParamTab as TabId)
         ? "security"
         : (rawParamTab as TabId)
       : "profile";
@@ -303,12 +315,12 @@ export default function Settings() {
       return;
     }
     if (paramTab && paramTab in TAB_LABELS) {
-      const targetTab = !isAdmin && !accountTabs.includes(paramTab as TabId) ? "security" : (paramTab as TabId);
+      const targetTab = !isTabAllowed(paramTab as TabId) ? "security" : (paramTab as TabId);
       if (targetTab !== activeTab) {
         setActiveTabState(targetTab);
       }
     }
-  }, [searchParams, activeTab, isAdmin]);
+  }, [searchParams, activeTab, isAdmin, canManageSchedules]);
 
   const setActiveTab = (tab: TabId) => {
     setActiveTabState(tab);
@@ -976,8 +988,8 @@ export default function Settings() {
             </div>
           )}
 
-          {/* Group 4: Administration */}
-          {isAdmin && (
+          {/* Group 4: Administration & Workforce */}
+          {(isAdmin || canManageSchedules) && (
             <div className="settings-sidebar-group">
               {!menuSidebarCollapsed ? (
                 <button
@@ -986,7 +998,9 @@ export default function Settings() {
                   onClick={() => toggleGroup("admin")}
                   aria-expanded={!collapsedGroups.admin}
                 >
-                  <span className="settings-sidebar-group-title">Administration</span>
+                  <span className="settings-sidebar-group-title">
+                    {isAdmin ? "Administration" : "Workforce"}
+                  </span>
                   <ChevronDown
                     size={14}
                     className={`settings-group-chevron${collapsedGroups.admin ? " settings-group-chevron--collapsed" : ""}`}
@@ -997,16 +1011,25 @@ export default function Settings() {
               )}
               {(!collapsedGroups.admin || menuSidebarCollapsed) && (
                 <div className="settings-sidebar-group-items">
-                  <SubnavButton id="companyDetails" icon={Building2} label="Company Details" active={activeTab === "companyDetails"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
-                  <SubnavButton id="users" icon={Users} label="User Management" active={activeTab === "users"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
-                  <SubnavButton id="roles" icon={ShieldCheck} label="Role Management" active={activeTab === "roles"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
+                  {isAdmin && (
+                    <SubnavButton id="companyDetails" icon={Building2} label="Company Details" active={activeTab === "companyDetails"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
+                  )}
+                  {canManageSchedules && (
+                    <SubnavButton id="workSchedules" icon={CalendarDays} label="Work Schedules" active={activeTab === "workSchedules"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
+                  )}
+                  {isAdmin && (
+                    <SubnavButton id="users" icon={Users} label="User Management" active={activeTab === "users"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
+                  )}
+                  {isAdmin && (
+                    <SubnavButton id="roles" icon={ShieldCheck} label="Role Management" active={activeTab === "roles"} collapsed={menuSidebarCollapsed} onClick={setActiveTab} />
+                  )}
                 </div>
               )}
             </div>
           )}
         </aside>
 
-        <main className={`settings-content ${activeTab === "companyDetails" || activeTab === "users" || activeTab === "drinksAndProducts" || activeTab === "roles" || activeTab === "regions" || activeTab === "outletTypes" || activeTab === "paymentMethods" || activeTab === "visitOutcomes" || activeTab === "geofencing" || activeTab === "communications" || activeTab === "brevoEmail" ? "settings-content--bare" : ""}`}>
+        <main className={`settings-content ${activeTab === "companyDetails" || activeTab === "workSchedules" || activeTab === "users" || activeTab === "drinksAndProducts" || activeTab === "roles" || activeTab === "regions" || activeTab === "outletTypes" || activeTab === "paymentMethods" || activeTab === "visitOutcomes" || activeTab === "geofencing" || activeTab === "communications" || activeTab === "brevoEmail" ? "settings-content--bare" : ""}`}>
           {/* ── Profile ── */}
           {activeTab === "profile" && (
             <div className="settings-section-content">
@@ -2456,6 +2479,12 @@ export default function Settings() {
           {activeTab === "companyDetails" && isAdmin && (
             <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
               <CompanyDetailsSection />
+            </div>
+          )}
+
+          {activeTab === "workSchedules" && canManageSchedules && (
+            <div className="settings-section-content" style={{ padding: 0, background: "transparent", border: "none", boxShadow: "none" }}>
+              <WorkSchedulesSection />
             </div>
           )}
 

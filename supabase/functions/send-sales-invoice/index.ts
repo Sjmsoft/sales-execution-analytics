@@ -47,6 +47,135 @@ interface InvoiceEmailRequest {
   mustChangeOnLogin?: boolean;
 }
 
+const DEFAULT_PORTAL_URL = "https://sales-execution-analytics.vercel.app";
+
+function escapeHtml(raw: string): string {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getAllowedOrigins(): string[] {
+  const extra = (Deno.env.get("ALLOWED_REDIRECT_ORIGINS") || "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return [
+    DEFAULT_PORTAL_URL,
+    "https://penedgelimited.com",
+    "https://www.penedgelimited.com",
+    ...extra,
+  ];
+}
+
+function sanitizePortalUrl(raw?: string): string {
+  const trimmed = (raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return DEFAULT_PORTAL_URL;
+  try {
+    const parsed = new URL(trimmed);
+    const origin = parsed.origin.replace(/\/+$/, "");
+    if (getAllowedOrigins().includes(origin)) {
+      return origin;
+    }
+  } catch {
+    // invalid URL
+  }
+  return DEFAULT_PORTAL_URL;
+}
+
+function sanitizeRedirectUrl(raw?: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return `${DEFAULT_PORTAL_URL}/login?reset=recovery`;
+  try {
+    const parsed = new URL(trimmed);
+    const origin = parsed.origin.replace(/\/+$/, "");
+    if (getAllowedOrigins().includes(origin)) {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return `${DEFAULT_PORTAL_URL}/login?reset=recovery`;
+}
+
+async function verifyCallerJwt(
+  req: Request,
+  supabaseUrl: string,
+  serviceRoleKey: string
+): Promise<{ id: string; email: string } | null> {
+  const authHeader = req.headers.get("authorization") || req.headers.get("Authorization") || "";
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match || !match[1]) return null;
+  const token = match[1].trim();
+  if (!token || token === serviceRoleKey) return null;
+
+  try {
+    const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      method: "GET",
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+      },
+    });
+    if (!userRes.ok) return null;
+    const userJson = (await userRes.json().catch(() => null)) as {
+      id?: string;
+      email?: string;
+    } | null;
+    if (!userJson?.id) return null;
+    return {
+      id: String(userJson.id),
+      email: String(userJson.email || "").trim().toLowerCase(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function isCallerStrictAdmin(
+  caller: { id: string; email: string },
+  supabaseUrl: string,
+  serviceHeaders: Record<string, string>
+): Promise<boolean> {
+  try {
+    const filterParam = caller.email
+      ? `or=(auth_user_id.eq.${encodeURIComponent(caller.id)},email.ilike.${encodeURIComponent(caller.email)})`
+      : `auth_user_id.eq.${encodeURIComponent(caller.id)}`;
+    const res = await fetch(
+      `${supabaseUrl}/rest/v1/staff?select=id,is_active,role,assigned_role,auth_user_id,email,user_roles(key,name)&${filterParam}&limit=5`,
+      { headers: serviceHeaders }
+    );
+    if (!res.ok) return false;
+    const rows = (await res.json().catch(() => [])) as Array<Record<string, any>>;
+    if (!Array.isArray(rows) || rows.length === 0) return false;
+
+    return rows.some((s) => {
+      if (s.is_active === false) return false;
+      const roleRel = Array.isArray(s.user_roles) ? s.user_roles[0] : s.user_roles;
+      const rKey = String(roleRel?.key || "").toLowerCase();
+      const rName = String(roleRel?.name || "").toLowerCase();
+      const assigned = String(s.assigned_role || "").toLowerCase();
+      if (rKey === "hr" || rKey === "human_resources" || assigned === "a0000000-0000-4000-8000-000000000002") {
+        return false;
+      }
+      return (
+        rKey === "administrator" ||
+        rKey === "admin" ||
+        rName.includes("admin") ||
+        Number(s.role) === 1 ||
+        assigned === "a0000000-0000-4000-8000-000000000001" ||
+        assigned === "21d906a9-2842-4f97-a7ca-7345ee70432a"
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -77,6 +206,30 @@ Deno.serve(async (req: Request) => {
       "Content-Type": "application/json",
       Accept: "application/json",
     };
+
+    // Enforce authentication & authorization before touching secrets or dispatching mail:
+    // - `password_reset` is allowed unauthenticated (Forgot Password) and NEVER returns secrets/links.
+    // - `send` and `login_notification` require a verified Supabase user JWT.
+    // - `verify` and `password_credentials` require a verified strict Administrator JWT.
+    let verifiedCaller: { id: string; email: string } | null = null;
+    if (action !== "password_reset") {
+      if (!hasServiceRole) {
+        return jsonResponse({ success: false, error: "Server authentication is not configured." }, 500);
+      }
+      verifiedCaller = await verifyCallerJwt(req, supabaseUrl, serviceRoleKey);
+      if (!verifiedCaller) {
+        return jsonResponse({ success: false, error: "Unauthorized: Valid user session required." }, 401);
+      }
+      if (action === "verify" || action === "password_credentials") {
+        const isAdmin = await isCallerStrictAdmin(verifiedCaller, supabaseUrl, serviceHeaders);
+        if (!isAdmin) {
+          return jsonResponse(
+            { success: false, error: "Forbidden: Only System Administrators can perform this action." },
+            403
+          );
+        }
+      }
+    }
 
     // Resolve Brevo API key from:
     // 1. Explicit apiKeyOverride (only during admin "verify" action)
@@ -149,11 +302,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      const rawRedirect = (payload.redirectTo || "").trim();
-      const redirectUrl =
-        rawRedirect && !/localhost|127\.0\.0\.1/i.test(rawRedirect)
-          ? rawRedirect
-          : "https://sales-execution-analytics.vercel.app/login?reset=recovery";
+      const redirectUrl = sanitizeRedirectUrl(payload.redirectTo);
 
       const linkRes = await fetch(
         `${supabaseUrl}/auth/v1/admin/generate_link`,
@@ -205,7 +354,7 @@ Deno.serve(async (req: Request) => {
     <div style="padding:28px;">
       <h2 style="margin:0 0 12px;font-size:18px;color:#0f172a;">Reset Your Account Password</h2>
       <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155;">
-        We received a request to reset the password for your Pen Edge Sales Execution account (<strong>${targetEmail}</strong>). Click the button below to choose a new password:
+        We received a request to reset the password for your Pen Edge Sales Execution account (<strong>${escapeHtml(targetEmail)}</strong>). Click the button below to choose a new password:
       </p>
       <div style="margin:24px 0;">
         <a href="${actionLink}" style="display:inline-block;padding:13px 24px;background:#075544;color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;font-weight:700;">
@@ -265,14 +414,10 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({
           success: false,
           isIpBlocked,
-          fallbackToSupabase: !isIpBlocked,
-          clientRelay: isIpBlocked
-            ? {
-                apiKey: brevoApiKey,
-                payload: emailPayload,
-              }
-            : undefined,
-          error: errMsg,
+          fallbackToSupabase: true,
+          error: isIpBlocked
+            ? "Brevo blocked the server IP address. An Administrator should disable Brevo Authorised IPs or whitelist Supabase Edge Functions."
+            : errMsg,
         });
       }
 
@@ -288,6 +433,14 @@ Deno.serve(async (req: Request) => {
       const targetEmail = (payload.email || payload.to || "").trim().toLowerCase();
       if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
         return jsonResponse({ success: false, error: "Valid recipient email required." }, 200);
+      }
+
+      // Only allow sending a login notification for the caller's own email (or by an Admin)
+      if (verifiedCaller && verifiedCaller.email && verifiedCaller.email !== targetEmail) {
+        const isAdmin = await isCallerStrictAdmin(verifiedCaller, supabaseUrl, serviceHeaders);
+        if (!isAdmin) {
+          return jsonResponse({ success: false, error: "Forbidden: Cannot dispatch login alerts for another user." }, 403);
+        }
       }
 
       if (!brevoApiKey) {
@@ -315,11 +468,7 @@ Deno.serve(async (req: Request) => {
           timeZone: "Africa/Lagos",
         })
       ).trim();
-      const rawPortalUrl = (payload.portalUrl || "").trim();
-      const portalUrl =
-        rawPortalUrl && !/localhost|127\.0\.0\.1/i.test(rawPortalUrl)
-          ? rawPortalUrl.replace(/\/+$/, "")
-          : "https://sales-execution-analytics.vercel.app";
+      const portalUrl = sanitizePortalUrl(payload.portalUrl);
       const loginUrl = `${portalUrl}/login`;
       const securityUrl = `${portalUrl}/settings?tab=security`;
 
@@ -335,12 +484,12 @@ Deno.serve(async (req: Request) => {
     <div style="padding:28px;">
       <h2 style="margin:0 0 10px;font-size:18px;color:#0f172a;">New Sign-In to Your Account</h2>
       <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155;">
-        Hello <strong>${displayName}</strong>, your Pen Edge Sales Execution account (<strong>${targetEmail}</strong>) was just signed in.
+        Hello <strong>${escapeHtml(displayName)}</strong>, your Pen Edge Sales Execution account (<strong>${escapeHtml(targetEmail)}</strong>) was just signed in.
       </p>
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin-bottom:20px;font-size:13px;line-height:1.7;color:#334155;">
-        <div><strong>Date &amp; Time:</strong> ${loginTime}</div>
-        <div><strong>Sign-In Method:</strong> ${loginMethod}</div>
-        <div><strong>Device / Browser:</strong> ${deviceInfo}</div>
+        <div><strong>Date &amp; Time:</strong> ${escapeHtml(loginTime)}</div>
+        <div><strong>Sign-In Method:</strong> ${escapeHtml(loginMethod)}</div>
+        <div><strong>Device / Browser:</strong> ${escapeHtml(deviceInfo)}</div>
       </div>
       <p style="margin:0 0 18px;font-size:13px;line-height:1.6;color:#475569;">
         If this was you, no action is needed. If you do not recognize this sign-in, please change your password immediately:
@@ -405,8 +554,9 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({
           success: false,
           isIpBlocked,
-          clientRelay: isIpBlocked ? { apiKey: brevoApiKey, payload: emailPayload } : undefined,
-          error: errMsg,
+          error: isIpBlocked
+            ? "Brevo blocked the server IP address. Disable Authorised IPs in Brevo security settings."
+            : errMsg,
         });
       }
 
@@ -443,11 +593,7 @@ Deno.serve(async (req: Request) => {
       ).trim();
 
       const displayName = (payload.staffName || targetEmail.split("@")[0]).trim();
-      const rawPortalUrl = (payload.portalUrl || "").trim();
-      const portalUrl =
-        rawPortalUrl && !/localhost|127\.0\.0\.1/i.test(rawPortalUrl)
-          ? rawPortalUrl.replace(/\/+$/, "")
-          : "https://sales-execution-analytics.vercel.app";
+      const portalUrl = sanitizePortalUrl(payload.portalUrl);
       const loginUrl = `${portalUrl}/login`;
       const securityUrl = `${portalUrl}/settings?tab=security`;
       const mustChange = payload.mustChangeOnLogin !== false;
@@ -464,11 +610,11 @@ Deno.serve(async (req: Request) => {
     <div style="padding:28px;">
       <h2 style="margin:0 0 10px;font-size:18px;color:#0f172a;">Your Account Password Has Been Reset</h2>
       <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">
-        Hello <strong>${displayName}</strong>, an Administrator has reset your Pen Edge Sales Execution account password. Use the credentials below to sign in:
+        Hello <strong>${escapeHtml(displayName)}</strong>, an Administrator has reset your Pen Edge Sales Execution account password. Use the credentials below to sign in:
       </p>
       <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:16px 18px;margin-bottom:18px;font-size:13.5px;line-height:1.8;color:#0f172a;">
-        <div><strong>Login Email:</strong> ${targetEmail}</div>
-        <div><strong>Temporary Password:</strong> <span style="font-family:monospace;font-size:15px;font-weight:800;background:#ecfdf5;color:#065f46;padding:2px 8px;border-radius:6px;">${tempPw}</span></div>
+        <div><strong>Login Email:</strong> ${escapeHtml(targetEmail)}</div>
+        <div><strong>Temporary Password:</strong> <span style="font-family:monospace;font-size:15px;font-weight:800;background:#ecfdf5;color:#065f46;padding:2px 8px;border-radius:6px;">${escapeHtml(tempPw)}</span></div>
       </div>
       ${
         mustChange
@@ -537,8 +683,9 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({
           success: false,
           isIpBlocked,
-          clientRelay: isIpBlocked ? { apiKey: brevoApiKey, payload: emailPayload } : undefined,
-          error: errMsg,
+          error: isIpBlocked
+            ? "Brevo blocked the server IP address. Disable Authorised IPs in Brevo security settings."
+            : errMsg,
         });
       }
 

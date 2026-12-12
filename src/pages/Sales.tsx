@@ -48,6 +48,7 @@ import {
   DollarSign,
   Download,
   FileText,
+  Filter,
   Flame,
   Mail,
   MapPin,
@@ -1897,6 +1898,66 @@ export default function Sales() {
             ]}
           />
 
+          {/* Custom Date Range Picker (Start Date to End Date) */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              height: 40,
+              padding: "0 10px",
+              borderRadius: 10,
+              border: startDate || endDate ? "1px solid #075544" : "1px solid #e2e8f0",
+              background: startDate || endDate ? "#f0fdf9" : "#ffffff",
+              boxSizing: "border-box",
+              minWidth: 250,
+            }}
+            title="Filter sales by custom start and end date"
+          >
+            <Calendar size={14} style={{ color: "#64748b", flexShrink: 0 }} />
+            <input
+              type="date"
+              value={startDate}
+              max={endDate || undefined}
+              onChange={(e) => {
+                setPeriodFilter("all");
+                setStartDate(e.target.value);
+              }}
+              aria-label="Sale start date"
+              style={{
+                border: "none",
+                background: "transparent",
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: "#0f172a",
+                outline: "none",
+                flex: 1,
+                minWidth: 105,
+              }}
+            />
+            <span style={{ fontSize: 11.5, color: "#64748b", flexShrink: 0 }}>to</span>
+            <input
+              type="date"
+              value={endDate}
+              min={startDate || undefined}
+              onChange={(e) => {
+                setPeriodFilter("all");
+                setEndDate(e.target.value);
+              }}
+              aria-label="Sale end date"
+              style={{
+                border: "none",
+                background: "transparent",
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: "#0f172a",
+                outline: "none",
+                flex: 1,
+                minWidth: 105,
+              }}
+            />
+          </div>
+
           {/* Outlet Selector */}
           <SearchableSelect
             value={outletFilter}
@@ -1967,6 +2028,20 @@ export default function Sales() {
                 <button type="button" onClick={() => handlePeriodChange("all")}>×</button>
               </span>
             )}
+            {periodFilter === "all" && (startDate || endDate) && (
+              <span className="filter-chip">
+                Date: {startDate || "Start"} to {endDate || "Today"}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartDate("");
+                    setEndDate("");
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            )}
             {outletFilter !== "all" && (
               <span className="filter-chip">
                 Outlet: {outletsOptions.find((o) => o.id === outletFilter)?.name || outletFilter}
@@ -2014,6 +2089,31 @@ export default function Sales() {
           {visibleLoading ? (
             <div style={{ padding: 24 }}>
               <TableSkeleton rows={8} cols={7} />
+            </div>
+          ) : activeFiltersCount === 0 ? (
+            <div className="sales-empty-state">
+              <Filter size={40} />
+              <h4>Select a filter to view sales transactions</h4>
+              <p>
+                Choose a Date Range, Posting Period, Retail Outlet, Sales Rep, Region, Payment Status tab, or enter a search query above to load matching sales records.
+              </p>
+              {groupedTransactions.length > 0 && (
+                <span
+                  style={{
+                    display: "inline-block",
+                    marginTop: 6,
+                    padding: "4px 11px",
+                    borderRadius: 999,
+                    fontSize: "0.78rem",
+                    fontWeight: 700,
+                    background: "#ecfdf5",
+                    color: "#065f46",
+                    border: "1px solid #a7f3d0",
+                  }}
+                >
+                  {groupedTransactions.length.toLocaleString()} invoice{groupedTransactions.length === 1 ? "" : "s"} ({filteredSales.length.toLocaleString()} line items) available
+                </span>
+              )}
             </div>
           ) : filteredSales.length === 0 ? (
             <div className="sales-empty-state">
@@ -2404,7 +2504,8 @@ export default function Sales() {
           )}
 
           {/* Table Footer & Smart Pagination Controls */}
-          <div className="sales-table-footer">
+          {activeFiltersCount > 0 && filteredSales.length > 0 && (
+            <div className="sales-table-footer">
             <div className="footer-left-info">
               <span className="showing-records-text">
                 Showing <strong>{startRecord}</strong> to <strong>{endRecord}</strong> of{" "}
@@ -2462,6 +2563,7 @@ export default function Sales() {
               </div>
             </div>
           </div>
+          )}
         </div>
       )}
 

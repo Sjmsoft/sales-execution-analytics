@@ -4,6 +4,11 @@ import { loadUserAccounts, type UserAccount } from "../../services/userManagemen
 import { getVisits, isUserAdminOrHR, type VisitRecord } from "../../services/visitsService";
 import { formatRoleName } from "../../services/messagingService";
 import { getCachedCompanyDetails } from "../../services/companyDetailsService";
+import {
+  getWorkSchedules,
+  countScheduledDaysInRange,
+  type WorkSchedule,
+} from "../../services/workScheduleService";
 import { SearchableSelect } from "../ui/SearchableSelect";
 import LogoLoader from "../brand/LogoLoader";
 import { useMinimumLoading } from "../../hooks/useMinimumLoading";
@@ -22,6 +27,7 @@ import {
   Clock,
   FileSpreadsheet,
   FileText,
+  Filter,
   MapPin,
   RefreshCw,
   RotateCcw,
@@ -69,11 +75,15 @@ interface StaffMonthlyRow {
   roleKey: string;
   roleLabel: string;
   region: string;
+  workScheduleId: string | null;
+  scheduleName: string;
+  isCustomSchedule: boolean;
   policy: RoleAllocationPolicy;
   activeDays: number;
   workingDays: number;
   attendanceRatePct: number;
   monthlyTarget: number;
+  uniqueQualifiedCount: number;
   quotaAttainmentPct: number;
   avgPerActiveDay: number;
   daysMetDailyQuota: number;
@@ -124,6 +134,7 @@ function computeRangeMeta(
   label: string;
   workingDays: number;
   baWorkingDays: number;
+  effectiveWorkingEndIso: string;
   fileTag: string;
 } {
   const effectiveStart = startIso && endIso && startIso > endIso ? endIso : startIso;
@@ -172,6 +183,7 @@ function computeRangeMeta(
     label,
     workingDays: Math.max(1, workingDays),
     baWorkingDays: Math.max(1, baWorkingDays),
+    effectiveWorkingEndIso: formatLocalYmd(effectiveWorkingEnd),
     fileTag,
   };
 }
@@ -274,10 +286,12 @@ export function AttendanceComplianceReport() {
   const [endDate, setEndDate] = useState<string>(initialRange.end);
   const [roleFilter, setRoleFilter] = useState<string>("all");
   const [regionFilter, setRegionFilter] = useState<string>("all");
+  const [scheduleFilter, setScheduleFilter] = useState<string>("all");
   const [repFilter, setRepFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "on_target" | "below_target" | "zero">(
     "all"
   );
+  const [hasRequestedTable, setHasRequestedTable] = useState<boolean>(false);
   const [expandedStaffId, setExpandedStaffId] = useState<string | null>(null);
 
   const handleMonthChange = (nextMonth: string) => {
@@ -307,9 +321,12 @@ export function AttendanceComplianceReport() {
   const hasActiveFilters =
     roleFilter !== "all" ||
     regionFilter !== "all" ||
+    scheduleFilter !== "all" ||
     repFilter !== "all" ||
     statusFilter !== "all" ||
     selectedMonth !== initialMonthKey;
+
+  const showTableRows = hasActiveFilters || hasRequestedTable;
 
   const handleResetFilters = () => {
     setSelectedMonth(initialMonthKey);
@@ -317,8 +334,10 @@ export function AttendanceComplianceReport() {
     setEndDate(initialRange.end);
     setRoleFilter("all");
     setRegionFilter("all");
+    setScheduleFilter("all");
     setRepFilter("all");
     setStatusFilter("all");
+    setHasRequestedTable(false);
     setSortBy("quota");
     setSortDir("desc");
     setCurrentPage(1);
@@ -326,6 +345,7 @@ export function AttendanceComplianceReport() {
 
   const [activeUsers, setActiveUsers] = useState<UserAccount[]>([]);
   const [monthVisits, setMonthVisits] = useState<VisitRecord[]>([]);
+  const [workSchedules, setWorkSchedules] = useState<WorkSchedule[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const visibleLoading = useMinimumLoading(loading, 600);
@@ -342,9 +362,10 @@ export function AttendanceComplianceReport() {
     setLoading(true);
     setError("");
     try {
-      const [users, visits] = await Promise.all([
+      const [users, visits, schedules] = await Promise.all([
         loadUserAccounts(),
         getVisits(monthBounds.start, monthBounds.end),
+        getWorkSchedules().catch(() => [] as WorkSchedule[]),
       ]);
       if (reqId !== requestIdRef.current) return;
       const onlyActive = (users || []).filter((u) => u.is_active !== false);
@@ -353,6 +374,7 @@ export function AttendanceComplianceReport() {
       );
       setActiveUsers(onlyActive);
       setMonthVisits(scopedVisits);
+      setWorkSchedules(schedules || []);
     } catch (err: unknown) {
       if (reqId !== requestIdRef.current) return;
       console.error("Failed to load Monthly Attendance & Visits Audit:", err);
@@ -376,10 +398,13 @@ export function AttendanceComplianceReport() {
   useEffect(() => {
     setCurrentPage(1);
     setExpandedStaffId(null);
-  }, [selectedMonth, startDate, endDate, roleFilter, regionFilter, repFilter, statusFilter, pageSize]);
+  }, [selectedMonth, startDate, endDate, roleFilter, regionFilter, scheduleFilter, repFilter, statusFilter, pageSize]);
 
   // Build per-active-staff summary rows with role-based daily/monthly allocations
   const allStaffRows = useMemo<StaffMonthlyRow[]>(() => {
+    const scheduleById = new Map<string, WorkSchedule>();
+    workSchedules.forEach((ws) => scheduleById.set(ws.id, ws));
+
     const visitsByStaffId = new Map<string, VisitRecord[]>();
     const visitsByStaffName = new Map<string, VisitRecord[]>();
 
@@ -411,14 +436,25 @@ export function AttendanceComplianceReport() {
         const roleKey = (u.role_key || "").toLowerCase();
         const policy = getRoleAllocationPolicy(roleKey);
 
-        // Count logs per distinct date to measure active days & days meeting daily quota
-        const logsPerDay = new Map<string, number>();
+        // Count UNIQUE outlets visited per distinct date so duplicate same-day check-ins
+        // to the same outlet cannot pad the daily 10-outlet compliance quota.
+        const uniqueLogsPerDay = new Map<string, Set<string>>();
         logs.forEach((l) => {
           if (!l.date) return;
-          logsPerDay.set(l.date, (logsPerDay.get(l.date) || 0) + 1);
+          const set = uniqueLogsPerDay.get(l.date) || new Set<string>();
+          const dedupKey =
+            l.type === "outlet"
+              ? `outlet:${(l.outletId || l.outlet || l.id).trim().toLowerCase()}`
+              : `att:${l.id}`;
+          set.add(dedupKey);
+          uniqueLogsPerDay.set(l.date, set);
         });
 
-        const activeDays = logsPerDay.size;
+        const activeDays = uniqueLogsPerDay.size;
+        const uniqueQualifiedCount = Array.from(uniqueLogsPerDay.values()).reduce(
+          (sum, s) => sum + s.size,
+          0
+        );
         const attendanceCount = logs.filter((l) => l.type === "attendance").length;
         const outletVisitCount = logs.filter((l) => l.type === "outlet").length;
         const completedLogs = logs.filter((l) => l.status === "Completed").length;
@@ -426,20 +462,41 @@ export function AttendanceComplianceReport() {
           (sum, l) => sum + parseDurationMinutes(l.duration),
           0
         );
-        const gpsVerifiedCount = logs.filter((l) => l.gps).length;
+        const gpsVerifiedCount = logs.filter(
+          (l) => l.gps && !(l.notes || "").includes("[Uncalibrated Outlet GPS]")
+        ).length;
         const photoCount = logs.filter((l) => l.photo).length;
         const lastActivityDate = logs[0]?.date || "";
 
-        const roleWorkingDays =
-          policy.tier === "ba" ? monthBounds.baWorkingDays : monthBounds.workingDays;
+        const assignedSchedule = u.work_schedule_id
+          ? scheduleById.get(u.work_schedule_id) ?? null
+          : null;
+        const hasCustomSchedule = Boolean(
+          assignedSchedule && assignedSchedule.working_days.length > 0
+        );
+        const roleWorkingDays = hasCustomSchedule
+          ? Math.max(
+              1,
+              countScheduledDaysInRange(
+                monthBounds.start,
+                monthBounds.effectiveWorkingEndIso,
+                assignedSchedule!.working_days
+              )
+            )
+          : policy.tier === "ba"
+          ? monthBounds.baWorkingDays
+          : monthBounds.workingDays;
+        const scheduleName = hasCustomSchedule
+          ? `${assignedSchedule!.name} (${assignedSchedule!.days_per_week}d/wk)`
+          : "Daily Schedule (Default)";
         const monthlyTarget = policy.dailyQuota * roleWorkingDays;
         const quotaAttainmentPct =
-          monthlyTarget > 0 ? Math.round((logs.length / monthlyTarget) * 100) : 0;
+          monthlyTarget > 0 ? Math.round((uniqueQualifiedCount / monthlyTarget) * 100) : 0;
         const avgPerActiveDay =
-          activeDays > 0 ? Math.round((logs.length / activeDays) * 10) / 10 : 0;
+          activeDays > 0 ? Math.round((uniqueQualifiedCount / activeDays) * 10) / 10 : 0;
         const daysMetDailyQuota =
           policy.dailyQuota > 0
-            ? Array.from(logsPerDay.values()).filter((cnt) => cnt >= policy.dailyQuota).length
+            ? Array.from(uniqueLogsPerDay.values()).filter((set) => set.size >= policy.dailyQuota).length
             : 0;
 
         const attendanceRatePct = Math.min(
@@ -456,11 +513,15 @@ export function AttendanceComplianceReport() {
           roleKey,
           roleLabel: formatRoleName(u.role_key || ""),
           region: u.region || "National",
+          workScheduleId: u.work_schedule_id || null,
+          scheduleName,
+          isCustomSchedule: hasCustomSchedule,
           policy,
           activeDays,
           workingDays: roleWorkingDays,
           attendanceRatePct,
           monthlyTarget,
+          uniqueQualifiedCount,
           quotaAttainmentPct,
           avgPerActiveDay,
           daysMetDailyQuota,
@@ -482,7 +543,15 @@ export function AttendanceComplianceReport() {
           b.totalLogs - a.totalLogs ||
           a.name.localeCompare(b.name)
       );
-  }, [activeUsers, monthVisits, monthBounds.workingDays, monthBounds.baWorkingDays]);
+  }, [
+    activeUsers,
+    monthVisits,
+    workSchedules,
+    monthBounds.start,
+    monthBounds.effectiveWorkingEndIso,
+    monthBounds.workingDays,
+    monthBounds.baWorkingDays,
+  ]);
 
   // Filter options
   const roleOptions = useMemo(() => {
@@ -519,15 +588,34 @@ export function AttendanceComplianceReport() {
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [allStaffRows, roleFilter, regionFilter]);
 
-  // Base filtered (Role, Region, Rep) for status pill counts
+  const scheduleFilterOptions = useMemo(() => {
+    const opts: { value: string; label: string }[] = [
+      { value: "all", label: "All Schedules" },
+      { value: "default", label: "Daily Schedule (Default)" },
+    ];
+    workSchedules.forEach((ws) => {
+      opts.push({ value: ws.id, label: `${ws.name} (${ws.days_per_week}d/wk)` });
+    });
+    return opts;
+  }, [workSchedules]);
+
+  // Base filtered (Role, Region, Schedule, Rep) for status pill counts
   const baseFilteredRows = useMemo(() => {
     return allStaffRows.filter((r) => {
       if (roleFilter !== "all" && r.roleKey !== roleFilter) return false;
       if (regionFilter !== "all" && r.region !== regionFilter) return false;
+      if (scheduleFilter === "default" && r.isCustomSchedule) return false;
+      if (
+        scheduleFilter !== "all" &&
+        scheduleFilter !== "default" &&
+        r.workScheduleId !== scheduleFilter
+      ) {
+        return false;
+      }
       if (repFilter !== "all" && r.staffId !== repFilter) return false;
       return true;
     });
-  }, [allStaffRows, roleFilter, regionFilter, repFilter]);
+  }, [allStaffRows, roleFilter, regionFilter, scheduleFilter, repFilter]);
 
   const statusCounts = useMemo(() => {
     let onTarget = 0;
@@ -605,12 +693,14 @@ export function AttendanceComplianceReport() {
     const totalLogs = totalAttendance + totalOutletVisits;
 
     const totalAllocatedTarget = fieldStaff.reduce((s, r) => s + r.monthlyTarget, 0);
-    const fieldActualLogs = fieldStaff.reduce((s, r) => s + r.totalLogs, 0);
+    const fieldActualLogs = fieldStaff.reduce((s, r) => s + r.uniqueQualifiedCount, 0);
     const overallQuotaPct =
       totalAllocatedTarget > 0
         ? Math.round((fieldActualLogs / totalAllocatedTarget) * 100)
         : 0;
     const staffOnTargetCount = fieldStaff.filter((r) => r.quotaAttainmentPct >= 80).length;
+    const customScheduledCount = filteredRows.filter((r) => r.isCustomSchedule).length;
+    const defaultScheduledCount = filteredRows.length - customScheduledCount;
 
     const totalGps = filteredRows.reduce((s, r) => s + r.gpsVerifiedCount, 0);
     const totalPhotos = filteredRows.reduce((s, r) => s + r.photoCount, 0);
@@ -629,6 +719,8 @@ export function AttendanceComplianceReport() {
       fieldActualLogs,
       overallQuotaPct,
       staffOnTargetCount,
+      customScheduledCount,
+      defaultScheduledCount,
       gpsRate,
       totalPhotos,
     };
@@ -637,12 +729,19 @@ export function AttendanceComplianceReport() {
   const filterSummaryText = useMemo(() => {
     const periodPrefix = selectedMonth === "custom" ? "Date Range" : "Month";
     const parts = [
-      `${periodPrefix}: ${monthBounds.label} (BA: ${monthBounds.baWorkingDays}d Mon–Sun · Mgr/VSR: ${monthBounds.workingDays}d Mon–Sat)`,
+      `${periodPrefix}: ${monthBounds.label} (Calculated per assigned Work Schedule · Default fallback: BA ${monthBounds.baWorkingDays}d Mon–Sun / Mgr & VSR ${monthBounds.workingDays}d Mon–Sat)`,
     ];
     if (roleFilter !== "all") {
       parts.push(`Role: ${roleOptions.find((r) => r.value === roleFilter)?.label || roleFilter}`);
     }
     if (regionFilter !== "all") parts.push(`Region: ${regionFilter}`);
+    if (scheduleFilter !== "all") {
+      const schedLbl =
+        scheduleFilter === "default"
+          ? "Daily Schedule (Default)"
+          : workSchedules.find((s) => s.id === scheduleFilter)?.name || scheduleFilter;
+      parts.push(`Schedule: ${schedLbl}`);
+    }
     if (repFilter !== "all") {
       parts.push(`Staff: ${allStaffRows.find((r) => r.staffId === repFilter)?.name || repFilter}`);
     }
@@ -658,6 +757,8 @@ export function AttendanceComplianceReport() {
     roleFilter,
     roleOptions,
     regionFilter,
+    scheduleFilter,
+    workSchedules,
     repFilter,
     allStaffRows,
     statusFilter,
@@ -675,9 +776,11 @@ export function AttendanceComplianceReport() {
         <Cell><Data ss:Type="String">${escapeXml(r.email)}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(r.roleLabel)}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(r.region)}</Data></Cell>
+        <Cell><Data ss:Type="String">${escapeXml(r.scheduleName)}</Data></Cell>
+        <Cell><Data ss:Type="Number">${r.workingDays}</Data></Cell>
         <Cell><Data ss:Type="String">${escapeXml(r.policy.label)}</Data></Cell>
         <Cell><Data ss:Type="Number">${r.monthlyTarget}</Data></Cell>
-        <Cell><Data ss:Type="Number">${r.totalLogs}</Data></Cell>
+        <Cell><Data ss:Type="Number">${r.uniqueQualifiedCount}</Data></Cell>
         <Cell><Data ss:Type="String">${
           r.policy.tier === "exempt" ? "N/A" : `${r.quotaAttainmentPct}%`
         }</Data></Cell>
@@ -750,16 +853,18 @@ export function AttendanceComplianceReport() {
   <Worksheet ss:Name="Monthly Staff Summary">
     <Table>
       <Row><Cell ss:StyleID="Title"><Data ss:Type="String">Monthly Workforce Attendance &amp; Field Coverage Audit</Data></Cell></Row>
-      <Row><Cell ss:StyleID="Subtitle"><Data ss:Type="String">${escapeXml(filterSummaryText)}  |  Policy: BA 1/day (Mon–Sun), Managers 10/day (Mon–Sat), VSR min 10/day (Mon–Sat)  |  Generated: ${escapeXml(generatedAt)}</Data></Cell></Row>
+      <Row><Cell ss:StyleID="Subtitle"><Data ss:Type="String">${escapeXml(filterSummaryText)}  |  Policy: Daily Quota x Assigned Schedule Days (BA 1/day, Managers 10/day, VSR min 10/day)  |  Generated: ${escapeXml(generatedAt)}</Data></Cell></Row>
       <Row/>
       <Row>
         <Cell ss:StyleID="Header"><Data ss:Type="String">Staff Name</Data></Cell>
         <Cell ss:StyleID="Header"><Data ss:Type="String">Email</Data></Cell>
         <Cell ss:StyleID="Header"><Data ss:Type="String">Role</Data></Cell>
         <Cell ss:StyleID="Header"><Data ss:Type="String">Region</Data></Cell>
+        <Cell ss:StyleID="Header"><Data ss:Type="String">Work Schedule</Data></Cell>
+        <Cell ss:StyleID="Header"><Data ss:Type="String">Scheduled Days</Data></Cell>
         <Cell ss:StyleID="Header"><Data ss:Type="String">Daily Allocation</Data></Cell>
-        <Cell ss:StyleID="Header"><Data ss:Type="String">Monthly Target</Data></Cell>
-        <Cell ss:StyleID="Header"><Data ss:Type="String">Actual Logs</Data></Cell>
+        <Cell ss:StyleID="Header"><Data ss:Type="String">Period Target</Data></Cell>
+        <Cell ss:StyleID="Header"><Data ss:Type="String">Qualified Logs</Data></Cell>
         <Cell ss:StyleID="Header"><Data ss:Type="String">Quota Attainment %</Data></Cell>
         <Cell ss:StyleID="Header"><Data ss:Type="String">Avg / Active Day</Data></Cell>
         <Cell ss:StyleID="Header"><Data ss:Type="String">Days Met Daily Quota</Data></Cell>
@@ -776,6 +881,8 @@ export function AttendanceComplianceReport() {
         <Cell ss:StyleID="Total"><Data ss:Type="String">TOTAL (${kpis.totalStaff} Active Staff)</Data></Cell>
         <Cell ss:StyleID="Total"><Data ss:Type="String"></Data></Cell>
         <Cell ss:StyleID="Total"><Data ss:Type="String">${kpis.fieldStaffCount} Field Staff</Data></Cell>
+        <Cell ss:StyleID="Total"><Data ss:Type="String"></Data></Cell>
+        <Cell ss:StyleID="Total"><Data ss:Type="String">${kpis.customScheduledCount} Custom / ${kpis.defaultScheduledCount} Default</Data></Cell>
         <Cell ss:StyleID="Total"><Data ss:Type="String"></Data></Cell>
         <Cell ss:StyleID="Total"><Data ss:Type="String"></Data></Cell>
         <Cell ss:StyleID="Total"><Data ss:Type="Number">${kpis.totalAllocatedTarget}</Data></Cell>
@@ -843,9 +950,9 @@ export function AttendanceComplianceReport() {
             : "color:#991b1b;background:#fee2e2";
         return `
         <tr>
-          <td><strong>${escapeHtml(r.name)}</strong><div style="font-size:9.5px;color:#64748b">${escapeHtml(r.roleLabel)} · ${escapeHtml(r.region)}</div></td>
-          <td style="text-align:center">${escapeHtml(r.policy.label)}</td>
-          <td style="text-align:right"><strong>${r.totalLogs}</strong> / ${r.monthlyTarget || "—"}</td>
+          <td><strong>${escapeHtml(r.name)}</strong><div style="font-size:9.5px;color:#64748b">${escapeHtml(r.roleLabel)} · ${escapeHtml(r.region)}</div><div style="font-size:9px;color:#065f46">${escapeHtml(r.scheduleName)}</div></td>
+          <td style="text-align:center">${escapeHtml(r.policy.label)}<div style="font-size:9px;color:#64748b">${r.workingDays} sched. d</div></td>
+          <td style="text-align:right"><strong>${r.uniqueQualifiedCount}</strong> / ${r.monthlyTarget || "—"}</td>
           <td style="text-align:center"><span style="padding:2px 7px;border-radius:999px;font-weight:700;font-size:10px;${badgeStyle}">${r.policy.tier === "exempt" ? "Exempt" : `${r.quotaAttainmentPct}%`}</span></td>
           <td style="text-align:right">${r.avgPerActiveDay}/day</td>
           <td style="text-align:center">${r.policy.tier === "exempt" ? "—" : `${r.daysMetDailyQuota}/${r.workingDays}d`}</td>
@@ -894,7 +1001,7 @@ export function AttendanceComplianceReport() {
     </div>
   </div>
   <div class="policy">
-    <strong>Daily Visit Allocation Policy:</strong> Brand Ambassadors (BA): <strong>1 outlet/day (Mon–Sun, ${monthBounds.baWorkingDays}d)</strong> &nbsp;•&nbsp; Managers (TM / RSM / NSM): <strong>10 outlets/day (Mon–Sat, ${monthBounds.workingDays}d)</strong> &nbsp;•&nbsp; Van Sales Reps (VSR): <strong>Min 10 outlets/day (Mon–Sat, ${monthBounds.workingDays}d)</strong>
+    <strong>Schedule-Based Visit Allocation Policy:</strong> Period target = Daily Quota × Assigned Schedule Days. Brand Ambassadors (BA): <strong>1 outlet/day</strong> (default Mon–Sun, ${monthBounds.baWorkingDays}d) &nbsp;•&nbsp; Managers (TM / RSM / NSM): <strong>10 outlets/day</strong> (default Mon–Sat, ${monthBounds.workingDays}d) &nbsp;•&nbsp; Van Sales Reps (VSR): <strong>Min 10 outlets/day</strong> (default Mon–Sat, ${monthBounds.workingDays}d)
   </div>
   <div class="kpis">
     <div class="kpi"><span>Active Staff Reporting</span><strong>${kpis.reportingStaff} / ${kpis.totalStaff}</strong><small>${kpis.participationPct}% active (${kpis.zeroActivityStaff} zero activity)</small></div>
@@ -1010,9 +1117,9 @@ export function AttendanceComplianceReport() {
               </span>
             </div>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#64748b" }}>
-              Evaluates field attendance and outlet visit attainment against role-specific daily
-              allocations ({monthBounds.label} · BA: {monthBounds.baWorkingDays}d Mon–Sun ·
-              Mgr/VSR: {monthBounds.workingDays}d Mon–Sat).
+              Evaluates field attendance and outlet visit attainment against each staff member&apos;s
+              assigned Work Schedule days ({monthBounds.label} · Default fallback: BA{" "}
+              {monthBounds.baWorkingDays}d Mon–Sun · Mgr/VSR {monthBounds.workingDays}d Mon–Sat).
             </p>
           </div>
 
@@ -1080,8 +1187,7 @@ export function AttendanceComplianceReport() {
               fontWeight: 600,
             }}
           >
-            Brand Ambassadors (BA): <strong>1 outlet / day</strong> (Mon–Sun ·{" "}
-            {monthBounds.baWorkingDays}d)
+            Brand Ambassadors (BA): <strong>1 outlet / day</strong> × assigned schedule days
           </span>
           <span
             style={{
@@ -1092,8 +1198,7 @@ export function AttendanceComplianceReport() {
               fontWeight: 600,
             }}
           >
-            Managers (TM / RSM / NSM): <strong>10 outlets / day</strong> (Mon–Sat ·{" "}
-            {monthBounds.workingDays}d)
+            Managers (TM / RSM / NSM): <strong>10 outlets / day</strong> × assigned schedule days
           </span>
           <span
             style={{
@@ -1104,8 +1209,19 @@ export function AttendanceComplianceReport() {
               fontWeight: 600,
             }}
           >
-            Van Sales Reps (VSR): <strong>Min 10 outlets / day</strong> (Mon–Sat ·{" "}
-            {monthBounds.workingDays}d)
+            Van Sales Reps (VSR): <strong>Min 10 outlets / day</strong> × assigned schedule days
+          </span>
+          <span
+            style={{
+              padding: "2px 8px",
+              borderRadius: 6,
+              background: "#075544",
+              color: "#ffffff",
+              fontWeight: 700,
+              fontSize: 11,
+            }}
+          >
+            {kpis.customScheduledCount} custom scheduled · {kpis.defaultScheduledCount} daily default
           </span>
         </div>
 
@@ -1226,6 +1342,21 @@ export function AttendanceComplianceReport() {
 
           <div style={{ flex: "1 1 185px", minWidth: 175 }}>
             <SearchableSelect
+              value={scheduleFilter}
+              onChange={(val) => {
+                setScheduleFilter(val);
+                setRepFilter("all");
+              }}
+              icon={<CalendarCheck size={14} />}
+              placeholder="All Schedules"
+              searchPlaceholder="Search work schedule..."
+              ariaLabel="Filter by work schedule"
+              options={scheduleFilterOptions}
+            />
+          </div>
+
+          <div style={{ flex: "1 1 185px", minWidth: 175 }}>
+            <SearchableSelect
               value={repFilter}
               onChange={setRepFilter}
               icon={<UserCheck size={14} />}
@@ -1256,12 +1387,15 @@ export function AttendanceComplianceReport() {
                 { id: "zero", label: `Zero Activity (${statusCounts.zero})` },
               ] as const
             ).map((pill) => {
-              const isSelected = statusFilter === pill.id;
+              const isSelected = statusFilter === pill.id && (pill.id !== "all" || showTableRows);
               return (
                 <button
                   key={pill.id}
                   type="button"
-                  onClick={() => setStatusFilter(pill.id)}
+                  onClick={() => {
+                    setStatusFilter(pill.id);
+                    setHasRequestedTable(true);
+                  }}
                   style={{
                     padding: "5px 12px",
                     borderRadius: 999,
@@ -1279,7 +1413,7 @@ export function AttendanceComplianceReport() {
             })}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            {hasActiveFilters && (
+            {(hasActiveFilters || hasRequestedTable) && (
               <button
                 type="button"
                 onClick={handleResetFilters}
@@ -1497,7 +1631,62 @@ export function AttendanceComplianceReport() {
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedRows.length === 0 ? (
+                  {!showTableRows ? (
+                    <tr>
+                      <td
+                        colSpan={11}
+                        style={{ textAlign: "center", padding: "44px 20px" }}
+                      >
+                        <div
+                          style={{
+                            display: "inline-flex",
+                            flexDirection: "column",
+                            alignItems: "center",
+                            gap: 8,
+                            maxWidth: 480,
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: 44,
+                              height: 44,
+                              borderRadius: 12,
+                              background: "#f1f5f9",
+                              color: "#64748b",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <Filter size={20} />
+                          </div>
+                          <strong style={{ fontSize: 14.5, color: "#0f172a" }}>
+                            Select a filter to view staff coverage &amp; quota records
+                          </strong>
+                          <span style={{ fontSize: 12.5, color: "#64748b", lineHeight: 1.5 }}>
+                            Choose a <strong>Month</strong>, <strong>Date Range</strong>, <strong>Role</strong>, <strong>Region</strong>, <strong>Work Schedule</strong>, <strong>Staff Member</strong>, or click any status pill above to display matching audit rows.
+                          </span>
+                          {filteredRows.length > 0 && (
+                            <span
+                              style={{
+                                display: "inline-block",
+                                marginTop: 4,
+                                padding: "4px 11px",
+                                borderRadius: 999,
+                                fontSize: 11.5,
+                                fontWeight: 700,
+                                background: "#ecfdf5",
+                                color: "#065f46",
+                                border: "1px solid #a7f3d0",
+                              }}
+                            >
+                              {filteredRows.length} staff record{filteredRows.length === 1 ? "" : "s"} available for {monthBounds.label}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : paginatedRows.length === 0 ? (
                     <tr>
                       <td
                         colSpan={11}
@@ -1532,25 +1721,50 @@ export function AttendanceComplianceReport() {
                             <td>
                               <strong>{row.roleLabel}</strong>
                               <span className="table-sub">{row.region}</span>
-                            </td>
-                            <td>
                               <span
                                 style={{
                                   display: "inline-block",
-                                  padding: "2px 8px",
-                                  borderRadius: 6,
-                                  fontSize: 11.5,
-                                  fontWeight: 700,
-                                  background: isExempt ? "#f1f5f9" : "#ecfdf5",
-                                  color: isExempt ? "#64748b" : "#065f46",
-                                  border: isExempt
-                                    ? "1px solid #e2e8f0"
-                                    : "1px solid #a7f3d0",
-                                  whiteSpace: "nowrap",
+                                  marginTop: 3,
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
+                                  padding: "1px 6px",
+                                  borderRadius: 5,
+                                  background: row.isCustomSchedule ? "#ecfdf5" : "#f1f5f9",
+                                  color: row.isCustomSchedule ? "#065f46" : "#64748b",
+                                  border: row.isCustomSchedule
+                                    ? "1px solid #a7f3d0"
+                                    : "1px solid #e2e8f0",
                                 }}
+                                title={row.scheduleName}
                               >
-                                {row.policy.label}
+                                {row.scheduleName}
                               </span>
+                            </td>
+                            <td>
+                              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3 }}>
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "2px 8px",
+                                    borderRadius: 6,
+                                    fontSize: 11.5,
+                                    fontWeight: 700,
+                                    background: isExempt ? "#f1f5f9" : "#ecfdf5",
+                                    color: isExempt ? "#64748b" : "#065f46",
+                                    border: isExempt
+                                      ? "1px solid #e2e8f0"
+                                      : "1px solid #a7f3d0",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {row.policy.label}
+                                </span>
+                                {!isExempt && (
+                                  <span style={{ fontSize: 10.5, color: "#64748b", whiteSpace: "nowrap" }}>
+                                    {row.workingDays} sched. d · {row.monthlyTarget} target
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td style={{ minWidth: 165 }}>
                               {isExempt ? (
@@ -1579,7 +1793,7 @@ export function AttendanceComplianceReport() {
                                       {row.quotaAttainmentPct}%
                                     </span>
                                     <span style={{ fontSize: 11.5, color: "#475569", fontWeight: 600 }}>
-                                      {row.totalLogs} / {row.monthlyTarget}
+                                      {row.uniqueQualifiedCount} / {row.monthlyTarget}
                                     </span>
                                   </div>
                                   <div
@@ -1788,7 +2002,7 @@ export function AttendanceComplianceReport() {
             </div>
 
             {/* MODERN PAGINATION FOOTER */}
-            {filteredRows.length > 0 && (
+            {showTableRows && filteredRows.length > 0 && (
               <div
                 style={{
                   display: "flex",

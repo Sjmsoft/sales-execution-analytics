@@ -2,17 +2,45 @@ import type { User } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
 import { getCurrentStaff } from "./staffService";
 import {
-  computePasswordVerifier,
-  ensureValidUuid,
   getPasswordResetRecord,
   isUuid,
-  packStaffTeamWithAuthMeta,
   savePasswordResetRecord,
   unpackStaffTeamAuthMeta,
 } from "./userManagementService";
 
 const STORAGE_KEY_CACHED_STAFF = "penedge_cached_staff_v1";
 const STORAGE_KEY_CACHED_USER = "penedge_cached_user_v1";
+
+/**
+ * Clears cached PII and operational data from localStorage on sign-out,
+ * while preserving explicit offline sync queues (penedge_pending_*) so unsynced
+ * field work is never silently lost.
+ */
+export function clearSensitiveLocalCaches(): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k === STORAGE_KEY_CACHED_STAFF ||
+        k === STORAGE_KEY_CACHED_USER ||
+        (k.startsWith("penedge_") &&
+          !k.startsWith("penedge_pending_") &&
+          !k.startsWith("penedge_sync_") &&
+          !k.startsWith("penedge_appearance") &&
+          !k.startsWith("penedge_sidebar_") &&
+          !k.startsWith("penedge_biometric_"))
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function persistAuthSessionCache(user: User | null, staff: any | null) {
   try {
@@ -88,67 +116,22 @@ export async function signIn(emailOrId: string, password: string) {
 
   const resolvedEmail = (staffRow?.email || rawIdentifier).trim().toLowerCase();
 
-  // Sync any password verifier stored in `public.staff.team` metadata
+  // Sync any must-change-password flag stored in `public.staff.team` metadata
   let remoteVerifier: string | null = null;
   let remoteMustChange = false;
-  let remoteTempHint: string | null = null;
   if (staffRow?.team) {
     const unpacked = unpackStaffTeamAuthMeta(staffRow.team);
     remoteVerifier = unpacked.passwordVerifier;
     remoteMustChange = unpacked.mustChangeOnLogin;
-    remoteTempHint = unpacked.tempPasswordHint;
-    if (remoteVerifier) {
-      const existingLocal = getPasswordResetRecord(resolvedEmail);
-      if (
-        !existingLocal ||
-        existingLocal.passwordVerifier !== remoteVerifier ||
-        (remoteTempHint && existingLocal.tempPasswordHint !== remoteTempHint)
-      ) {
-        savePasswordResetRecord({
-          email: resolvedEmail,
-          resetAt: existingLocal?.resetAt || new Date().toISOString(),
-          mustChangeOnLogin: remoteMustChange,
-          passwordVerifier: remoteVerifier,
-          tempPasswordHint: remoteTempHint || existingLocal?.tempPasswordHint,
-          deliveryChannels: existingLocal?.deliveryChannels || [
-            "remote_staff_sync",
-          ],
-        });
-      }
-    }
   }
 
   const resetRecord = getPasswordResetRecord(resolvedEmail);
-  const activeVerifier = remoteVerifier || resetRecord?.passwordVerifier || null;
   const activeMustChange =
     remoteVerifier !== null
       ? remoteMustChange
       : (resetRecord?.mustChangeOnLogin ?? false);
 
-  const exactVerifier = computePasswordVerifier(resolvedEmail, rawPassword);
-  const trimmedVerifier = computePasswordVerifier(
-    resolvedEmail,
-    trimmedPassword
-  );
-
-  const hasStoredVerifier = Boolean(activeVerifier);
-  const matchesStoredVerifier =
-    hasStoredVerifier &&
-    (activeVerifier === exactVerifier ||
-      activeVerifier === trimmedVerifier ||
-      (resetRecord?.passwordVerifier &&
-        (resetRecord.passwordVerifier === exactVerifier ||
-          resetRecord.passwordVerifier === trimmedVerifier)));
-
-  // Support legacy reset records created right before `passwordVerifier` was added
-  const isLegacyUnboundReset =
-    Boolean(resetRecord) &&
-    !activeVerifier &&
-    Boolean(resetRecord?.resetAt) &&
-    Boolean(staffRow) &&
-    trimmedPassword.length >= 6;
-
-  // 2. Try standard Supabase Auth `signInWithPassword`
+  // 2. Authenticate strictly via Supabase Auth `signInWithPassword` (genuine server-issued JWT)
   let authRes = await supabase.auth.signInWithPassword({
     email: resolvedEmail,
     password: rawPassword,
@@ -166,96 +149,12 @@ export async function signIn(emailOrId: string, password: string) {
       email: resolvedEmail,
       resetAt: resetRecord?.resetAt || new Date().toISOString(),
       mustChangeOnLogin: activeMustChange,
-      passwordVerifier: trimmedVerifier,
-      tempPasswordHint: activeMustChange
-        ? remoteTempHint || resetRecord?.tempPasswordHint || trimmedPassword
-        : undefined,
       deliveryChannels: resetRecord?.deliveryChannels || ["supabase_auth"],
     });
 
     const staffProfile = await getCurrentStaff(authRes.data.user);
     persistAuthSessionCache(authRes.data.user, staffProfile);
     return authRes.data;
-  }
-
-  // 3. Fallback: If `auth.users` was out of sync with a reset/changed password in `public.staff`,
-  // sync the verified password directly into `auth.users` in Supabase via RPC and sign in!
-  if (matchesStoredVerifier || isLegacyUnboundReset) {
-    if (isLegacyUnboundReset) {
-      savePasswordResetRecord({
-        email: resolvedEmail,
-        resetAt: resetRecord?.resetAt || new Date().toISOString(),
-        mustChangeOnLogin: resetRecord?.mustChangeOnLogin ?? true,
-        passwordVerifier: trimmedVerifier,
-        tempPasswordHint: trimmedPassword,
-        deliveryChannels: resetRecord?.deliveryChannels || [
-          "admin_temp_password",
-        ],
-      });
-      if (staffRow?.id) {
-        try {
-          const packedTeam = packStaffTeamWithAuthMeta(
-            staffRow.team,
-            trimmedVerifier,
-            resetRecord?.mustChangeOnLogin ?? true,
-            trimmedPassword
-          );
-          await supabase
-            .from("staff")
-            .update({ team: packedTeam })
-            .eq("id", staffRow.id);
-        } catch {
-          // non-fatal
-        }
-      }
-    }
-
-    // Sync the verified password to `auth.users` in Supabase DB and obtain a real JWT session
-    try {
-      await supabase.rpc("admin_reset_user_password", {
-        p_email: resolvedEmail,
-        p_new_password: trimmedPassword,
-        p_must_change: activeMustChange,
-      });
-
-      const retryAuth = await supabase.auth.signInWithPassword({
-        email: resolvedEmail,
-        password: trimmedPassword,
-      });
-
-      if (!retryAuth.error && retryAuth.data?.user) {
-        const staffProfile = await getCurrentStaff(retryAuth.data.user);
-        persistAuthSessionCache(retryAuth.data.user, staffProfile);
-        return retryAuth.data;
-      }
-    } catch {
-      // Continue to verified staff session below if RPC is unavailable
-    }
-
-    // Construct verified authenticated User session backed by the staff record
-    const verifiedUser: User = {
-      id:
-        staffRow?.auth_user_id ||
-        staffRow?.id ||
-        ensureValidUuid(resolvedEmail),
-      app_metadata: { provider: "email", providers: ["email"] },
-      user_metadata: {
-        name: staffRow?.name || resolvedEmail,
-        staff_id: staffRow?.id,
-      },
-      aud: "authenticated",
-      created_at: staffRow?.created_at || new Date().toISOString(),
-      email: resolvedEmail,
-      role: "authenticated",
-    } as User;
-
-    const staffProfile = await getCurrentStaff(verifiedUser);
-    persistAuthSessionCache(verifiedUser, staffProfile);
-
-    return {
-      user: verifiedUser,
-      session: null,
-    };
   }
 
   throw new Error(
@@ -265,6 +164,7 @@ export async function signIn(emailOrId: string, password: string) {
 
 export async function signOut() {
   persistAuthSessionCache(null, null);
+  clearSensitiveLocalCaches();
   const { error } = await supabase.auth.signOut();
 
   if (error) {

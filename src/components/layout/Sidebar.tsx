@@ -1,11 +1,12 @@
 import { useMemo, useState, useEffect } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
   BarChart3,
   Bell,
   BriefcaseBusiness,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
@@ -64,6 +65,7 @@ const navigationIcons: Record<string, LucideIcon> = {
   users: UsersRound,
   team: Users,
   activity: Activity,
+  schedules: CalendarDays,
   settings: Settings,
   notifications: Bell,
 };
@@ -96,7 +98,7 @@ const navigationGroups: NavigationGroup[] = [
   {
     id: "management",
     title: "Organization & System",
-    paths: ["/staff", "/visits/activity", "/notifications", "/settings", "/settings/notifications"],
+    paths: ["/staff", "/visits/activity", "/settings?tab=workSchedules", "/notifications", "/settings", "/settings/notifications"],
   },
 ];
 
@@ -107,6 +109,11 @@ export default function Sidebar({
   onToggleCollapse,
 }: SidebarProps) {
   const { staff, role, signOut } = useAuth();
+  const location = useLocation();
+  const currentTabParam = useMemo(
+    () => new URLSearchParams(location.search).get("tab"),
+    [location.search]
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [unreadNotifCount, setUnreadNotifCount] = useState(() => getUnreadNotificationsCount());
   const [unreadMsgCount, setUnreadMsgCount] = useState(() => getUnreadMessagesCount());
@@ -342,9 +349,16 @@ export default function Sidebar({
                           to={item.path}
                           onClick={onClose}
                           end={item.path === "/"}
-                          className={({ isActive }) =>
-                            `nav-item ${isActive ? "nav-item-active" : ""}`
-                          }
+                          className={({ isActive }) => {
+                            const effectiveActive =
+                              item.path === "/settings?tab=workSchedules"
+                                ? location.pathname === "/settings" &&
+                                  currentTabParam === "workSchedules"
+                                : item.path === "/settings"
+                                ? isActive && currentTabParam !== "workSchedules"
+                                : isActive;
+                            return `nav-item ${effectiveActive ? "nav-item-active" : ""}`;
+                          }}
                           data-tooltip={item.label}
                           title={collapsed ? item.label : undefined}
                         >

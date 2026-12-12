@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   Calendar,
   Camera,
   ChevronLeft,
@@ -18,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import type { VisitRecord } from "../../services/visitsService";
-import { formatDate } from "./visitsUtils";
+import { distanceInMeters, formatDate } from "./visitsUtils";
 import { TableSkeleton } from "../../components/ui/Skeleton";
 
 export type SortField = "date" | "outlet" | "staff" | "duration" | "status" | "outcome";
@@ -44,6 +45,8 @@ type VisitsTableProps = {
   isAttendanceTab?: boolean;
   onResetFilters?: () => void;
   hasActiveFilters?: boolean;
+  awaitingFilter?: boolean;
+  totalAvailableCount?: number;
   loading?: boolean;
 };
 
@@ -71,6 +74,8 @@ function formatVisitNoteForDisplay(visit: VisitRecord): string | null {
   const geoMatch = raw.match(/\[Geofence:\s*[^|\]]*\|\s*Dist:\s*([^|\]]+?)(?:\s*\|[^\]]*)?\]/i);
   const cleanedUserNote = raw
     .replace(/\[Geofence:[^\]]*\]/gi, "")
+    .replace(/\[PhotoHash:[^\]]*\]/gi, "")
+    .replace(/\[Uncalibrated Outlet GPS\]/gi, "")
     .replace(/^\s*[-|•·]+\s*/, "")
     .trim();
 
@@ -89,7 +94,128 @@ function formatVisitNoteForDisplay(visit: VisitRecord): string | null {
     return `GPS check-in verified${distLabel}`;
   }
 
-  return raw;
+  return null;
+}
+
+type VisitAuditFlag = {
+  code: "rapid" | "duplicate_outlet" | "duplicate_photo" | "impossible_travel";
+  label: string;
+  detail: string;
+};
+
+function computeAuditFlagsMap(visits: VisitRecord[]): Map<string, VisitAuditFlag[]> {
+  const flagsMap = new Map<string, VisitAuditFlag[]>();
+  const addFlag = (id: string, flag: VisitAuditFlag) => {
+    const existing = flagsMap.get(id) || [];
+    if (!existing.some((f) => f.code === flag.code)) {
+      existing.push(flag);
+      flagsMap.set(id, existing);
+    }
+  };
+
+  const outletDayBuckets = new Map<string, string[]>();
+  const photoHashBuckets = new Map<string, string[]>();
+
+  visits.forEach((v) => {
+    if (v.type === "outlet" && v.status === "Completed") {
+      const hasShortSeconds =
+        typeof v.durationSeconds === "number" && v.durationSeconds < 120;
+      const timeMatch = (v.time || "").match(/^(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
+      const sameMinute = Boolean(timeMatch && timeMatch[1] === timeMatch[2]);
+      if (hasShortSeconds || sameMinute) {
+        addFlag(v.id, {
+          code: "rapid",
+          label: "Rapid Visit",
+          detail:
+            typeof v.durationSeconds === "number"
+              ? `Completed in ${v.durationSeconds}s (< 2 min dwell time)`
+              : "Checked in and out within the same minute",
+        });
+      }
+    }
+
+    if (v.type === "outlet" && v.date) {
+      const staffKey = (v.staffId || v.staff || "").trim().toLowerCase();
+      const outletKey = (v.outletId || v.outlet || "").trim().toLowerCase();
+      if (staffKey && outletKey) {
+        const key = `${staffKey}::${outletKey}::${v.date}`;
+        const list = outletDayBuckets.get(key) || [];
+        list.push(v.id);
+        outletDayBuckets.set(key, list);
+      }
+    }
+
+    const hashMatch = (v.notes || "").match(/\[PhotoHash:([a-f0-9]+)\]/i);
+    if (hashMatch && hashMatch[1]) {
+      const hKey = hashMatch[1].toLowerCase();
+      const list = photoHashBuckets.get(hKey) || [];
+      list.push(v.id);
+      photoHashBuckets.set(hKey, list);
+    }
+  });
+
+  outletDayBuckets.forEach((ids) => {
+    if (ids.length > 1) {
+      ids.forEach((id) =>
+        addFlag(id, {
+          code: "duplicate_outlet",
+          label: "Duplicate Outlet",
+          detail: `Same outlet visited ${ids.length} times on the same day`,
+        })
+      );
+    }
+  });
+
+  photoHashBuckets.forEach((ids) => {
+    if (ids.length > 1) {
+      ids.forEach((id) =>
+        addFlag(id, {
+          code: "duplicate_photo",
+          label: "Reused Photo",
+          detail: `Identical photo hash detected across ${ids.length} visits`,
+        })
+      );
+    }
+  });
+
+  const byStaffDay = new Map<string, VisitRecord[]>();
+  visits.forEach((v) => {
+    if (v.gpsLatitude && v.gpsLongitude && v.checkInIso && v.date) {
+      const key = `${(v.staffId || v.staff || "").toLowerCase()}::${v.date}`;
+      const list = byStaffDay.get(key) || [];
+      list.push(v);
+      byStaffDay.set(key, list);
+    }
+  });
+
+  byStaffDay.forEach((list) => {
+    if (list.length < 2) return;
+    const sorted = [...list].sort(
+      (a, b) => new Date(a.checkInIso!).getTime() - new Date(b.checkInIso!).getTime()
+    );
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const curr = sorted[i];
+      const gapSec = Math.abs(
+        (new Date(curr.checkInIso!).getTime() - new Date(prev.checkInIso!).getTime()) / 1000
+      );
+      if (gapSec <= 120) {
+        const dist = distanceInMeters(
+          { latitude: prev.gpsLatitude!, longitude: prev.gpsLongitude! },
+          { latitude: curr.gpsLatitude!, longitude: curr.gpsLongitude! }
+        );
+        if (dist > 2000) {
+          addFlag(curr.id, {
+            code: "impossible_travel",
+            label: "Travel Anomaly",
+            detail: `${(dist / 1000).toFixed(1)} km from previous visit (${prev.outlet}) in ${Math.round(gapSec)}s`,
+          });
+        }
+      }
+    }
+  });
+
+  return flagsMap;
 }
 
 export function VisitsTable({
@@ -112,11 +238,14 @@ export function VisitsTable({
   isAttendanceTab = false,
   onResetFilters,
   hasActiveFilters = false,
+  awaitingFilter = false,
+  totalAvailableCount = 0,
   loading = false,
 }: VisitsTableProps) {
   const [previewPhoto, setPreviewPhoto] = useState<{ url: string; title: string; ref?: string | null } | null>(null);
   const [previewPhotoFailed, setPreviewPhotoFailed] = useState(false);
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+  const auditFlagsMap = useMemo(() => computeAuditFlagsMap(visits), [visits]);
 
   if (loading) {
     return (
@@ -209,14 +338,39 @@ export function VisitsTable({
                       <Store size={36} className="empty-icon" />
                     </div>
                     <h4 className="visits-empty-title">
-                      {isAttendanceTab ? "No attendance records found" : "No visits found"}
+                      {awaitingFilter
+                        ? isAttendanceTab
+                          ? "Select a filter to view attendance history"
+                          : "Select a filter to view outlet visit history"
+                        : isAttendanceTab
+                        ? "No attendance records found"
+                        : "No visits found"}
                     </h4>
                     <p className="visits-empty-description">
-                      {isAttendanceTab
+                      {awaitingFilter
+                        ? "Choose a User Role, User, Region, Outlet, Status, Outcome, Quick Search, or click Apply Range / Quick Range above to load records."
+                        : isAttendanceTab
                         ? "No shift attendance check-ins match your current criteria, date range, or active filters."
                         : "No visit records match your current criteria, date range, or active filters."}
                     </p>
-                    {hasActiveFilters && onResetFilters && (
+                    {awaitingFilter && totalAvailableCount > 0 && (
+                      <span
+                        style={{
+                          display: "inline-block",
+                          marginTop: 6,
+                          padding: "4px 10px",
+                          borderRadius: 999,
+                          fontSize: "0.76rem",
+                          fontWeight: 700,
+                          background: "#ecfdf5",
+                          color: "#065f46",
+                          border: "1px solid #a7f3d0",
+                        }}
+                      >
+                        {totalAvailableCount} record{totalAvailableCount === 1 ? "" : "s"} available in this date range
+                      </span>
+                    )}
+                    {!awaitingFilter && hasActiveFilters && onResetFilters && (
                       <button
                         type="button"
                         className="empty-state-clear-btn"
@@ -307,29 +461,85 @@ export function VisitsTable({
                     </td>
                     <td>
                       <div className="verification-badges-row">
-                        <span className={`verification-chip ${visit.gps ? "gps-valid" : "gps-missing"}`}>
-                          <MapPin size={11} />
-                          {visit.gps ? "GPS Captured" : "GPS Pending"}
-                        </span>
-                        {visit.photo && (
-                          <button
-                            type="button"
-                            className={`verification-chip photo-valid ${visit.photoUrl ? "clickable" : ""}`}
-                            onClick={() => {
-                              if (visit.photoUrl) {
-                                setPreviewPhoto({
-                                  url: visit.photoUrl,
-                                  title: `${visit.outlet} photo proof (${visit.staff})`,
-                                });
-                              }
-                            }}
-                            title={visit.photoUrl ? "Click to view photo proof" : "Photo evidence on file"}
-                            style={{ cursor: visit.photoUrl ? "pointer" : "default", border: "none" }}
-                          >
-                            <Camera size={11} />
-                            Photo Proof
-                          </button>
-                        )}
+                        {(() => {
+                          const isUncalibrated = (visit.notes || "").includes("[Uncalibrated Outlet GPS]");
+                          const flags = auditFlagsMap.get(visit.id) || [];
+                          return (
+                            <>
+                              <span
+                                className={`verification-chip ${
+                                  isUncalibrated
+                                    ? "gps-missing"
+                                    : visit.gps
+                                    ? "gps-valid"
+                                    : "gps-missing"
+                                }`}
+                                title={
+                                  isUncalibrated
+                                    ? "Outlet has no registered GPS coordinates — perimeter could not be verified"
+                                    : undefined
+                                }
+                              >
+                                <MapPin size={11} />
+                                {isUncalibrated
+                                  ? "Uncalibrated GPS"
+                                  : visit.gps
+                                  ? "GPS Captured"
+                                  : "GPS Pending"}
+                              </span>
+                              {visit.photo && (
+                                <button
+                                  type="button"
+                                  className={`verification-chip photo-valid ${visit.photoUrl ? "clickable" : ""}`}
+                                  onClick={() => {
+                                    if (visit.photoUrl) {
+                                      setPreviewPhoto({
+                                        url: visit.photoUrl,
+                                        title: `${visit.outlet} photo proof (${visit.staff})`,
+                                      });
+                                    }
+                                  }}
+                                  title={visit.photoUrl ? "Click to view photo proof" : "Photo evidence on file"}
+                                  style={{ cursor: visit.photoUrl ? "pointer" : "default", border: "none" }}
+                                >
+                                  <Camera size={11} />
+                                  Photo Proof
+                                </button>
+                              )}
+                              {flags.map((flag) => (
+                                <span
+                                  key={flag.code}
+                                  title={flag.detail}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 3,
+                                    padding: "2px 7px",
+                                    borderRadius: 999,
+                                    fontSize: "10.5px",
+                                    fontWeight: 700,
+                                    background:
+                                      flag.code === "duplicate_photo" || flag.code === "impossible_travel"
+                                        ? "#fee2e2"
+                                        : "#fef3c7",
+                                    color:
+                                      flag.code === "duplicate_photo" || flag.code === "impossible_travel"
+                                        ? "#b91c1c"
+                                        : "#92400e",
+                                    border: `1px solid ${
+                                      flag.code === "duplicate_photo" || flag.code === "impossible_travel"
+                                        ? "#fecaca"
+                                        : "#fde68a"
+                                    }`,
+                                  }}
+                                >
+                                  <AlertTriangle size={10} />
+                                  {flag.label}
+                                </span>
+                              ))}
+                            </>
+                          );
+                        })()}
                       </div>
                     </td>
                     <td>
@@ -421,14 +631,39 @@ export function VisitsTable({
               <Store size={36} className="empty-icon" />
             </div>
             <h4 className="visits-empty-title">
-              {isAttendanceTab ? "No attendance records found" : "No visits found"}
+              {awaitingFilter
+                ? isAttendanceTab
+                  ? "Select a filter to view attendance history"
+                  : "Select a filter to view outlet visit history"
+                : isAttendanceTab
+                ? "No attendance records found"
+                : "No visits found"}
             </h4>
             <p className="visits-empty-description">
-              {isAttendanceTab
+              {awaitingFilter
+                ? "Choose a User Role, User, Region, Outlet, Status, Outcome, Quick Search, or click Apply Range / Quick Range above to load records."
+                : isAttendanceTab
                 ? "No shift attendance check-ins match your current criteria, date range, or active filters."
                 : "No visit records match your current criteria, date range, or active filters."}
             </p>
-            {hasActiveFilters && onResetFilters && (
+            {awaitingFilter && totalAvailableCount > 0 && (
+              <span
+                style={{
+                  display: "inline-block",
+                  marginTop: 6,
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  fontSize: "0.76rem",
+                  fontWeight: 700,
+                  background: "#ecfdf5",
+                  color: "#065f46",
+                  border: "1px solid #a7f3d0",
+                }}
+              >
+                {totalAvailableCount} record{totalAvailableCount === 1 ? "" : "s"} available in this date range
+              </span>
+            )}
+            {!awaitingFilter && hasActiveFilters && onResetFilters && (
               <button
                 type="button"
                 className="empty-state-clear-btn"

@@ -65,6 +65,7 @@ export const navigationItems: NavigationItem[] = [
   { label: "Field Team Performance", path: "/reports/field-performance", icon: "users", roles: generalStaffRoles },
   { label: "Team", path: "/staff", icon: "team", roles: generalStaffRoles },
   { label: "Team Activity", path: "/visits/activity", icon: "activity", roles: generalStaffRoles },
+  { label: "Work Schedules", path: "/settings?tab=workSchedules", icon: "schedules", roles: executiveRoles },
   { label: "Notifications", path: "/notifications", icon: "notifications", roles: allStaffRoles },
   { label: "Settings", path: "/settings", icon: "settings", roles: allStaffRoles },
 ];

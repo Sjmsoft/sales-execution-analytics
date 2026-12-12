@@ -59,6 +59,7 @@ export async function getCurrentStaff(
     is_active,
     assigned_role,
     auth_user_id,
+    work_schedule_id,
     user_roles (
       id,
       key,

@@ -10,6 +10,7 @@ import type { User } from "@supabase/supabase-js";
 
 import { supabase } from "../lib/supabase";
 import { getCurrentStaff } from "../services/staffService";
+import { clearSensitiveLocalCaches } from "../services/authService";
 
 type StaffRole = {
   id: string;
@@ -31,6 +32,7 @@ type Staff = {
   is_active: boolean;
   assigned_role: string;
   auth_user_id: string;
+  work_schedule_id?: string | null;
   must_change_password?: boolean | null;
   user_roles: StaffRole | null;
 };
@@ -128,7 +130,7 @@ export function AuthProvider({
 
       const { data: sessionData } = await supabase.auth.getSession();
       const cachedUser = getCachedUser();
-      const localUser = sessionData?.session?.user ?? cachedUser;
+      const sessionUser = sessionData?.session?.user ?? null;
 
       if (navigator.onLine) {
         try {
@@ -136,19 +138,23 @@ export function AuthProvider({
             data: { user: remoteUser },
           } = await supabase.auth.getUser();
 
-          if (
-            remoteUser &&
-            (!cachedUser ||
-              remoteUser.id === cachedUser.id ||
-              remoteUser.email?.toLowerCase() ===
-                cachedUser.email?.toLowerCase())
-          ) {
+          if (remoteUser) {
             setUser(remoteUser);
             setCachedUser(remoteUser);
 
             const currentStaff = await getCurrentStaff(remoteUser);
             setStaff(currentStaff as Staff | null);
             setCachedStaff(currentStaff as Staff | null);
+            return;
+          }
+
+          // Online and Supabase Auth confirmed there is NO active session:
+          // clear any stale/spoofed localStorage user & staff cache.
+          if (!sessionUser) {
+            setCachedUser(null);
+            setCachedStaff(null);
+            setUser(null);
+            setStaff(null);
             return;
           }
         } catch (networkErr) {
@@ -159,6 +165,7 @@ export function AuthProvider({
         }
       }
 
+      const localUser = sessionUser ?? (!navigator.onLine ? cachedUser : null);
       if (localUser) {
         setUser(localUser);
         setCachedUser(localUser);
@@ -239,18 +246,24 @@ export function AuthProvider({
           if (cached) setStaff(cached);
         }
       } else if (_event === "SIGNED_OUT") {
-        const activeCachedUser = getCachedUser();
-        if (!activeCachedUser) {
+        setCachedUser(null);
+        setCachedStaff(null);
+        setUser(null);
+        setStaff(null);
+      } else {
+        // INITIAL_SESSION with no Supabase session: only preserve cached user when offline
+        if (!navigator.onLine) {
+          const activeCachedUser = getCachedUser();
+          if (activeCachedUser) {
+            setUser(activeCachedUser);
+            const cached = getCachedStaff();
+            if (cached) setStaff(cached);
+          }
+        } else {
+          setCachedUser(null);
+          setCachedStaff(null);
           setUser(null);
           setStaff(null);
-        }
-      } else {
-        // INITIAL_SESSION with no Supabase session: preserve verified staff session if present
-        const activeCachedUser = getCachedUser();
-        if (activeCachedUser) {
-          setUser(activeCachedUser);
-          const cached = getCachedStaff();
-          if (cached) setStaff(cached);
         }
       }
 
@@ -269,6 +282,7 @@ export function AuthProvider({
   async function signOut() {
     setCachedUser(null);
     setCachedStaff(null);
+    clearSensitiveLocalCaches();
 
     try {
       await supabase.auth.signOut();

@@ -896,12 +896,18 @@ export function PenEdgeInvoiceModal({
       window.print();
       return;
     }
+    printWin.opener = null;
+    const safeTitleInv = String(invoiceNumber || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
     printWin.document.open();
     printWin.document.write(`<!DOCTYPE html>
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>Pen Edge Limited - Invoice #${invoiceNumber}</title>
+    <title>Pen Edge Limited - Invoice #${safeTitleInv}</title>
     <style>
       ${INVOICE_SCOPED_CSS}
       @page {

@@ -18,6 +18,11 @@ export type VisitRecord = {
   status: "Completed" | "Active" | "Pending";
   outcome: string;
   gps: boolean;
+  gpsLatitude?: number | null;
+  gpsLongitude?: number | null;
+  checkInIso?: string | null;
+  checkOutIso?: string | null;
+  durationSeconds?: number | null;
   photo: boolean;
   photoUrl: string | null;
   signOutPhotoRef?: string | null;
@@ -69,6 +74,16 @@ function formatDuration(value: string, endValue: string | null) {
 function mapVisit(row: VisitRow): VisitRecord {
   const staffObj = Array.isArray(row.staff) ? row.staff[0] : row.staff;
   const outletObj = Array.isArray(row.outlets) ? row.outlets[0] : row.outlets;
+  const durationSeconds =
+    row.check_in_at && row.check_out_at
+      ? Math.max(
+          0,
+          Math.round(
+            (new Date(row.check_out_at).getTime() - new Date(row.check_in_at).getTime()) / 1000
+          )
+        )
+      : null;
+
   return {
     id: row.id,
     outletId: row.outlet_id || outletObj?.id,
@@ -85,6 +100,11 @@ function mapVisit(row: VisitRow): VisitRecord {
     status: row.status,
     outcome: row.outcome ?? "Successful",
     gps: row.gps_latitude !== null && row.gps_longitude !== null,
+    gpsLatitude: row.gps_latitude ?? null,
+    gpsLongitude: row.gps_longitude ?? null,
+    checkInIso: row.check_in_at ?? null,
+    checkOutIso: row.check_out_at ?? null,
+    durationSeconds,
     photo: Boolean(row.sign_out_photo_url),
     photoUrl: null,
     signOutPhotoRef: row.sign_out_photo_url ?? null,
@@ -642,6 +662,100 @@ async function resolveRemoteOutletId(outletId: string): Promise<string> {
   return inserted.id as string;
 }
 
+const STORAGE_KEY_USED_PHOTO_HASHES = "penedge_used_photo_hashes_v1";
+const PHOTO_HASH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+type UsedPhotoHashEntry = {
+  staffId: string;
+  hash: string;
+  outletName: string;
+  recordedAt: string;
+};
+
+function readUsedPhotoHashes(): UsedPhotoHashEntry[] {
+  try {
+    const raw =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(STORAGE_KEY_USED_PHOTO_HASHES)
+        : null;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as UsedPhotoHashEntry[];
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - PHOTO_HASH_RETENTION_MS;
+    return parsed.filter((e) => new Date(e.recordedAt).getTime() >= cutoff);
+  } catch {
+    return [];
+  }
+}
+
+export function recordUsedVisitPhotoHash(
+  staffId: string,
+  fullHash: string,
+  outletName: string
+): void {
+  if (!staffId || !fullHash) return;
+  const shortHash = fullHash.slice(0, 16).toLowerCase();
+  const existing = readUsedPhotoHashes().filter(
+    (e) => !(e.staffId === staffId && e.hash === shortHash)
+  );
+  existing.push({
+    staffId,
+    hash: shortHash,
+    outletName,
+    recordedAt: new Date().toISOString(),
+  });
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(STORAGE_KEY_USED_PHOTO_HASHES, JSON.stringify(existing.slice(-200)));
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+/**
+ * Checks whether a rep has already submitted the exact same photo file within the past 7 days
+ * (both in local device cache and in recent Supabase visit records across devices).
+ */
+export async function checkDuplicateVisitPhoto(
+  staffId: string,
+  fullHash: string
+): Promise<{ isDuplicate: boolean; previousOutlet?: string }> {
+  if (!staffId || !fullHash) return { isDuplicate: false };
+  const shortHash = fullHash.slice(0, 16).toLowerCase();
+
+  // 1. Fast local check
+  const localMatch = readUsedPhotoHashes().find(
+    (e) => e.staffId === staffId && e.hash === shortHash
+  );
+  if (localMatch) {
+    return { isDuplicate: true, previousOutlet: localMatch.outletName };
+  }
+
+  // 2. Cross-device Supabase check over the last 7 days
+  if (typeof navigator === "undefined" || navigator.onLine) {
+    try {
+      const sevenDaysAgo = new Date(Date.now() - PHOTO_HASH_RETENTION_MS).toISOString();
+      const { data } = await (supabase.from("visits") as any)
+        .select("id, notes, outlets(name)")
+        .eq("staff_id", staffId)
+        .gte("check_in_at", sevenDaysAgo)
+        .ilike("notes", `%[PhotoHash:${shortHash}]%`)
+        .limit(1);
+
+      if (Array.isArray(data) && data.length > 0) {
+        const outletRel = data[0]?.outlets;
+        const prevName = Array.isArray(outletRel) ? outletRel[0]?.name : outletRel?.name;
+        return { isDuplicate: true, previousOutlet: prevName || "a previous outlet" };
+      }
+    } catch {
+      // non-blocking remote check
+    }
+  }
+
+  return { isDuplicate: false };
+}
+
 export class ActiveVisitExistsError extends Error {
   activeVisit: ActiveVisit;
 
@@ -679,6 +793,50 @@ export async function createVisit(input: {
       resolvedOutletId = await resolveRemoteOutletId(input.outletId);
     } catch (resErr) {
       console.warn("Outlet remote resolution notice:", resErr);
+    }
+  }
+
+  // 2. Prevent same-day duplicate outlet check-ins for Outlet Trade Visits
+  if (input.visitType === "outlet") {
+    const nowLocal = new Date();
+    const todayLocalYmd = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, "0")}-${String(nowLocal.getDate()).padStart(2, "0")}`;
+    const startOfTodayIso = new Date(nowLocal.getFullYear(), nowLocal.getMonth(), nowLocal.getDate()).toISOString();
+    const outletObjForMsg = readLocalOutlets().find((o) => o.id === input.outletId || o.id === resolvedOutletId);
+    const outletLabel = outletObjForMsg?.name || "this outlet";
+
+    const localDup = getLocalVisits().find(
+      (v) =>
+        v.staffId === input.staffId &&
+        v.type === "outlet" &&
+        (v.outletId === resolvedOutletId || v.outletId === input.outletId) &&
+        v.date === todayLocalYmd
+    );
+    if (localDup) {
+      throw new Error(
+        `You have already logged a visit to ${outletLabel} today. Duplicate same-day check-ins to the same outlet are not permitted.`
+      );
+    }
+
+    if (typeof navigator === "undefined" || navigator.onLine) {
+      try {
+        const { data: existingToday } = await (supabase.from("visits") as any)
+          .select("id")
+          .eq("staff_id", input.staffId)
+          .eq("outlet_id", resolvedOutletId)
+          .eq("visit_type", "outlet")
+          .gte("check_in_at", startOfTodayIso)
+          .limit(1);
+
+        if (Array.isArray(existingToday) && existingToday.length > 0) {
+          throw new Error(
+            `You have already logged a visit to ${outletLabel} today. Duplicate same-day check-ins to the same outlet are not permitted.`
+          );
+        }
+      } catch (dupErr) {
+        if (dupErr instanceof Error && dupErr.message.includes("already logged a visit")) {
+          throw dupErr;
+        }
+      }
     }
   }
 
@@ -873,6 +1031,7 @@ export async function checkOutVisit(
     outcome: string;
     notes: string;
     photoPath?: string;
+    photoHash?: string;
     staffId?: string;
     adminStaffName?: string;
     adminRole?: string;
@@ -900,6 +1059,14 @@ export async function checkOutVisit(
     const adminTag = `[Admin Check-Out by ${input.adminStaffName}${input.adminRole ? ` (${input.adminRole})` : ""}]`;
     if (!formattedNotes.includes("Admin Check-Out by")) {
       formattedNotes = formattedNotes ? `${formattedNotes} • ${adminTag}` : adminTag;
+    }
+  }
+
+  if (input.photoHash) {
+    const shortHash = input.photoHash.slice(0, 16).toLowerCase();
+    const hashTag = `[PhotoHash:${shortHash}]`;
+    if (!formattedNotes.includes(hashTag)) {
+      formattedNotes = formattedNotes ? `${formattedNotes} ${hashTag}` : hashTag;
     }
   }
 
