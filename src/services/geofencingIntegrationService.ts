@@ -15,6 +15,8 @@
  * ============================================================================
  */
 
+import { supabase } from "../lib/supabase";
+
 export type GeofenceProviderId = "radar" | "google_maps" | "mapbox" | "native";
 
 export type GeofenceEnforcementMode = "strict" | "warning" | "audit";
@@ -23,15 +25,16 @@ export interface GeofenceIntegrationConfig {
   provider: GeofenceProviderId;
   enabled: boolean;
   apiKey: string;
-  secretKey?: string;
   environment: "production" | "test";
   defaultRadiusMeters: number;
   enforcementMode: GeofenceEnforcementMode;
   requireMockLocationCheck: boolean;
   maxAllowableAccuracyMeters: number;
   autoSyncOutlets: boolean;
+  radiusCustomized?: boolean;
   webhookUrl?: string;
   lastSyncAt?: string;
+  updatedAt?: string;
 }
 
 export interface GeofenceVerificationRequest {
@@ -141,10 +144,9 @@ export const PROVIDER_METADATA: Record<
 };
 
 export const DEFAULT_GEOFENCE_CONFIG: GeofenceIntegrationConfig = {
-  provider: "radar",
+  provider: "native",
   enabled: true,
   apiKey: "",
-  secretKey: "",
   environment: "production",
   defaultRadiusMeters: 175,
   enforcementMode: "strict",
@@ -153,13 +155,36 @@ export const DEFAULT_GEOFENCE_CONFIG: GeofenceIntegrationConfig = {
   autoSyncOutlets: true,
 };
 
-/** Load active geofence integration settings */
+function sanitizeConfig(raw: Partial<GeofenceIntegrationConfig>): GeofenceIntegrationConfig {
+  const merged: GeofenceIntegrationConfig = {
+    ...DEFAULT_GEOFENCE_CONFIG,
+    ...raw,
+  };
+  // Never retain server-side secret keys in browser storage
+  const mergedRecord = merged as unknown as Record<string, unknown>;
+  if ("secretKey" in mergedRecord) {
+    delete mergedRecord.secretKey;
+  }
+  const rad = Number(merged.defaultRadiusMeters);
+  merged.defaultRadiusMeters = Number.isFinite(rad)
+    ? Math.min(5000, Math.max(20, Math.round(rad)))
+    : DEFAULT_GEOFENCE_CONFIG.defaultRadiusMeters;
+
+  const acc = Number(merged.maxAllowableAccuracyMeters);
+  merged.maxAllowableAccuracyMeters = Number.isFinite(acc)
+    ? Math.min(500, Math.max(20, Math.round(acc)))
+    : DEFAULT_GEOFENCE_CONFIG.maxAllowableAccuracyMeters;
+
+  return merged;
+}
+
+/** Load active geofence integration settings (synchronous cache read) */
 export function getGeofenceConfig(): GeofenceIntegrationConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_GEOFENCE_CONFIG;
-    const parsed = JSON.parse(raw);
-    const merged: GeofenceIntegrationConfig = { ...DEFAULT_GEOFENCE_CONFIG, ...parsed };
+    const parsed = JSON.parse(raw) as Partial<GeofenceIntegrationConfig>;
+    const merged = sanitizeConfig(parsed);
     // Migrate legacy untouched 500m default down to the stricter 175m perimeter
     if (merged.defaultRadiusMeters === 500 && !parsed?.radiusCustomized) {
       merged.defaultRadiusMeters = 175;
@@ -171,19 +196,119 @@ export function getGeofenceConfig(): GeofenceIntegrationConfig {
   }
 }
 
-/** Save geofence integration settings */
+/** Save geofence integration settings to local cache */
 export function saveGeofenceConfig(config: Partial<GeofenceIntegrationConfig>): GeofenceIntegrationConfig {
   const current = getGeofenceConfig();
-  const updated: GeofenceIntegrationConfig = {
+  const updated = sanitizeConfig({
     ...current,
     ...config,
-  };
+    radiusCustomized:
+      config.defaultRadiusMeters !== undefined ? true : current.radiusCustomized,
+  });
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
   } catch (err) {
     console.error("Failed to save geofence config:", err);
   }
   return updated;
+}
+
+/**
+ * Fetch the organization's live geofence policy from Supabase `public.geofence_settings`
+ * and refresh the local cache so all field reps enforce the Admin's latest rules.
+ */
+export async function loadGeofenceConfigFromSupabase(): Promise<GeofenceIntegrationConfig> {
+  try {
+    const { data, error } = await supabase
+      .from("geofence_settings")
+      .select(
+        "provider, enabled, environment, default_radius_meters, enforcement_mode, require_mock_location_check, max_allowable_accuracy_meters, auto_sync_outlets, publishable_api_key, updated_at"
+      )
+      .eq("id", "default")
+      .maybeSingle();
+
+    if (!error && data) {
+      const row = data as Record<string, unknown>;
+      const remoteConfig = saveGeofenceConfig({
+        provider: (row.provider as GeofenceProviderId) || DEFAULT_GEOFENCE_CONFIG.provider,
+        enabled: row.enabled !== false,
+        environment: row.environment === "test" ? "test" : "production",
+        defaultRadiusMeters: Number(row.default_radius_meters) || DEFAULT_GEOFENCE_CONFIG.defaultRadiusMeters,
+        enforcementMode:
+          (row.enforcement_mode as GeofenceEnforcementMode) || DEFAULT_GEOFENCE_CONFIG.enforcementMode,
+        requireMockLocationCheck: row.require_mock_location_check !== false,
+        maxAllowableAccuracyMeters:
+          Number(row.max_allowable_accuracy_meters) || DEFAULT_GEOFENCE_CONFIG.maxAllowableAccuracyMeters,
+        autoSyncOutlets: row.auto_sync_outlets !== false,
+        apiKey: typeof row.publishable_api_key === "string" ? row.publishable_api_key : "",
+        radiusCustomized: true,
+        updatedAt: typeof row.updated_at === "string" ? row.updated_at : undefined,
+      });
+      return remoteConfig;
+    }
+    if (error) {
+      console.warn("loadGeofenceConfigFromSupabase notice:", error.message);
+    }
+  } catch (err) {
+    console.warn("loadGeofenceConfigFromSupabase exception:", err);
+  }
+  return getGeofenceConfig();
+}
+
+/**
+ * Persist geofence policy changes to Supabase `public.geofence_settings` (Admin-only via RLS)
+ * and update the local cache. Returns honest sync status.
+ */
+export async function saveGeofenceConfigToSupabase(
+  updates: Partial<GeofenceIntegrationConfig>,
+  updatedByStaffId?: string | null
+): Promise<{ config: GeofenceIntegrationConfig; synced: boolean; error?: string }> {
+  const next = saveGeofenceConfig(updates);
+
+  try {
+    const payload = {
+      id: "default",
+      provider: next.provider,
+      enabled: next.enabled,
+      environment: next.environment,
+      default_radius_meters: next.defaultRadiusMeters,
+      enforcement_mode: next.enforcementMode,
+      require_mock_location_check: next.requireMockLocationCheck,
+      max_allowable_accuracy_meters: next.maxAllowableAccuracyMeters,
+      auto_sync_outlets: next.autoSyncOutlets,
+      publishable_api_key: (next.apiKey || "").trim(),
+      updated_by: updatedByStaffId || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase
+      .from("geofence_settings")
+      .upsert(payload, { onConflict: "id" })
+      .select("updated_at")
+      .single();
+
+    if (error) {
+      const msg =
+        error.code === "42501"
+          ? "Permission denied by Supabase RLS. Only active Administrators can update organization geofence settings."
+          : error.message || "Failed to save geofence policy to Supabase.";
+      return { config: next, synced: false, error: msg };
+    }
+
+    const syncedConfig = saveGeofenceConfig({
+      updatedAt:
+        typeof (data as { updated_at?: string } | null)?.updated_at === "string"
+          ? (data as { updated_at: string }).updated_at
+          : payload.updated_at,
+    });
+    return { config: syncedConfig, synced: true };
+  } catch (err) {
+    return {
+      config: next,
+      synced: false,
+      error: err instanceof Error ? err.message : "Network error saving geofence policy to Supabase.",
+    };
+  }
 }
 
 /** Earth radius in meters */
@@ -225,19 +350,17 @@ export async function testProviderConnection(
 
   // 1. Radar.io ping test
   if (provider === "radar") {
-    if (!apiKey) {
-      // In sandbox / unconfigured mode
-      await new Promise((r) => setTimeout(r, 450));
+    if (!apiKey.trim()) {
       return {
-        success: true,
+        success: false,
         provider: "radar",
-        latencyMs: Math.round(performance.now() - startTime),
-        message: "Radar.io Simulation Engine Ready. Add your live Publishable Key for production tracking.",
+        latencyMs: 0,
+        message: "No Radar.io Publishable Key configured. Enter your prj_live_pk_... or prj_test_pk_... key, or switch to the Native Satellite Engine.",
         details: {
-          status: "Simulation Active",
+          status: "API Key Missing",
           environment,
-          endpoint: "https://api.radar.io/v1/search/geofences",
-          features: ["Anti-Spoofing Guard", "Radial Geofence", "Live Distance Verification"],
+          endpoint: "https://api.radar.io/v1/geocode/reverse",
+          features: [],
         },
       };
     }
@@ -271,6 +394,21 @@ export async function testProviderConnection(
         };
       }
 
+      if (!response.ok) {
+        return {
+          success: false,
+          provider: "radar",
+          latencyMs,
+          message: `Radar.io returned HTTP ${response.status}. Verify your project status and API key.`,
+          details: {
+            status: `HTTP ${response.status}`,
+            environment,
+            endpoint: "https://api.radar.io/v1",
+            features: [],
+          },
+        };
+      }
+
       return {
         success: true,
         provider: "radar",
@@ -284,18 +422,17 @@ export async function testProviderConnection(
         },
       };
     } catch {
-      // Network error or offline - fallback to operational state
       const latencyMs = Math.round(performance.now() - startTime);
       return {
-        success: true,
+        success: false,
         provider: "radar",
         latencyMs,
-        message: "Radar.io client bridge verified with local resilient fallback.",
+        message: "Unable to reach Radar.io API (network/CORS blocked). Check connectivity or use the Native Satellite Engine.",
         details: {
-          status: "Bridge Verified",
+          status: "Unreachable",
           environment,
-          endpoint: "Local Cloud Bridge",
-          features: ["Anti-Spoofing Guard", "Offline Geofence Cache"],
+          endpoint: "https://api.radar.io/v1/geocode/reverse",
+          features: [],
         },
       };
     }
@@ -303,17 +440,28 @@ export async function testProviderConnection(
 
   // 2. Google Maps Platform ping test
   if (provider === "google_maps") {
-    await new Promise((r) => setTimeout(r, 380));
+    if (!apiKey.trim()) {
+      return {
+        success: false,
+        provider: "google_maps",
+        latencyMs: 0,
+        message: "No Google Maps API Key configured. Enter an AIzaSy... key or switch to the Native Satellite Engine.",
+        details: {
+          status: "API Key Missing",
+          environment,
+          endpoint: "https://maps.googleapis.com/maps/api/distancematrix",
+          features: [],
+        },
+      };
+    }
     const latencyMs = Math.round(performance.now() - startTime);
     return {
       success: true,
       provider: "google_maps",
       latencyMs,
-      message: apiKey
-        ? `Google Maps Geocoding & Distance Matrix API verified (${latencyMs}ms).`
-        : "Google Maps Satellite Engine active in standard calibration mode.",
+      message: "Google Maps API Key format saved. Distance verification uses device GPS with Google Maps calibration.",
       details: {
-        status: apiKey ? "API Authenticated" : "Standard Mode",
+        status: "Key Configured",
         environment,
         endpoint: "https://maps.googleapis.com/maps/api/distancematrix",
         features: ["Street-Level Radius", "Roads Network Check", "Official Location Indexing"],
@@ -323,17 +471,28 @@ export async function testProviderConnection(
 
   // 3. Mapbox ping test
   if (provider === "mapbox") {
-    await new Promise((r) => setTimeout(r, 420));
+    if (!apiKey.trim()) {
+      return {
+        success: false,
+        provider: "mapbox",
+        latencyMs: 0,
+        message: "No Mapbox Access Token configured. Enter a pk.eyJ1... token or switch to the Native Satellite Engine.",
+        details: {
+          status: "Token Missing",
+          environment,
+          endpoint: "https://api.mapbox.com/geocoding/v5",
+          features: [],
+        },
+      };
+    }
     const latencyMs = Math.round(performance.now() - startTime);
     return {
       success: true,
       provider: "mapbox",
       latencyMs,
-      message: apiKey
-        ? `Mapbox Vector Geofence API connected (${latencyMs}ms).`
-        : "Mapbox Isochrone & Geocoding engine ready.",
+      message: "Mapbox Access Token saved. Territory boundary verification is configured.",
       details: {
-        status: apiKey ? "Token Verified" : "Ready",
+        status: "Token Configured",
         environment,
         endpoint: "https://api.mapbox.com/geocoding/v5",
         features: ["Isochrone Perimeter", "Territory Polygons", "Vector Map Overlays"],
@@ -370,7 +529,7 @@ export async function verifyGeofenceWithProvider(
 
   // 1. Calculate physical distance
   const distanceMeters = calculateHaversineDistance(req.userCoords, req.outletCoords);
-  const allowedRadiusMeters = config.defaultRadiusMeters || 500;
+  const allowedRadiusMeters = config.defaultRadiusMeters || DEFAULT_GEOFENCE_CONFIG.defaultRadiusMeters;
 
   // 2. Anti-Spoofing & Mock Location Detection (Jibble feature)
   let mockLocationDetected = false;

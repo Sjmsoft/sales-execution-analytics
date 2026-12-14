@@ -14,13 +14,16 @@ import {
   EyeOff,
   Crosshair,
   Check,
+  Loader2,
 } from "lucide-react";
+import { useAuth } from "../../context/AuthContext";
 import {
   type GeofenceProviderId,
   type GeofenceEnforcementMode,
   type GeofenceIntegrationConfig,
   getGeofenceConfig,
-  saveGeofenceConfig,
+  loadGeofenceConfigFromSupabase,
+  saveGeofenceConfigToSupabase,
   testProviderConnection,
   syncOutletsToGeofenceProvider,
   PROVIDER_METADATA,
@@ -30,10 +33,18 @@ import {
 import { getOutlets, type Outlet } from "../../services/referenceService";
 
 export function GeofencingSection() {
+  const { staff } = useAuth();
   const [config, setConfig] = useState<GeofenceIntegrationConfig>(() => getGeofenceConfig());
+  const [customRadiusDraft, setCustomRadiusDraft] = useState<string>(() =>
+    String(getGeofenceConfig().defaultRadiusMeters)
+  );
+  const [maxAccuracyDraft, setMaxAccuracyDraft] = useState<string>(() =>
+    String(getGeofenceConfig().maxAllowableAccuracyMeters)
+  );
+  const [apiKeyDraft, setApiKeyDraft] = useState<string>(() => getGeofenceConfig().apiKey || "");
   const [showKey, setShowKey] = useState(false);
-  const [showSecret, setShowSecret] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<"idle" | "saved">("idle");
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Connection Test state
   const [testing, setTesting] = useState(false);
@@ -56,19 +67,69 @@ export function GeofencingSection() {
   } | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    void loadGeofenceConfigFromSupabase().then((remote) => {
+      if (cancelled) return;
+      setConfig(remote);
+      setCustomRadiusDraft(String(remote.defaultRadiusMeters));
+      setMaxAccuracyDraft(String(remote.maxAllowableAccuracyMeters));
+      setApiKeyDraft(remote.apiKey || "");
+    });
     void getOutlets().then((data) => {
+      if (cancelled) return;
       setOutlets(data);
       if (data.length > 0) {
         setSelectedOutletId(data[0].id);
       }
     });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const handleUpdate = (updates: Partial<GeofenceIntegrationConfig>) => {
-    const updated = saveGeofenceConfig(updates);
-    setConfig(updated);
-    setSaveStatus("saved");
-    setTimeout(() => setSaveStatus("idle"), 2500);
+  const handleUpdate = async (updates: Partial<GeofenceIntegrationConfig>) => {
+    setSaveStatus("saving");
+    setSaveError(null);
+    const result = await saveGeofenceConfigToSupabase(updates, staff?.id ?? null);
+    setConfig(result.config);
+    setCustomRadiusDraft(String(result.config.defaultRadiusMeters));
+    setMaxAccuracyDraft(String(result.config.maxAllowableAccuracyMeters));
+    if (updates.apiKey !== undefined) {
+      setApiKeyDraft(result.config.apiKey || "");
+    }
+    if (result.synced) {
+      setSaveStatus("saved");
+      setTimeout(() => setSaveStatus((prev) => (prev === "saved" ? "idle" : prev)), 3000);
+    } else {
+      setSaveStatus("error");
+      setSaveError(result.error || "Saved locally only — could not sync to Supabase.");
+    }
+  };
+
+  const commitCustomRadius = () => {
+    const parsed = Number(customRadiusDraft);
+    if (!Number.isFinite(parsed) || customRadiusDraft.trim() === "") {
+      setCustomRadiusDraft(String(config.defaultRadiusMeters));
+      return;
+    }
+    const clamped = Math.min(5000, Math.max(20, Math.round(parsed)));
+    setCustomRadiusDraft(String(clamped));
+    if (clamped !== config.defaultRadiusMeters) {
+      void handleUpdate({ defaultRadiusMeters: clamped });
+    }
+  };
+
+  const commitMaxAccuracy = () => {
+    const parsed = Number(maxAccuracyDraft);
+    if (!Number.isFinite(parsed) || maxAccuracyDraft.trim() === "") {
+      setMaxAccuracyDraft(String(config.maxAllowableAccuracyMeters));
+      return;
+    }
+    const clamped = Math.min(500, Math.max(20, Math.round(parsed)));
+    setMaxAccuracyDraft(String(clamped));
+    if (clamped !== config.maxAllowableAccuracyMeters) {
+      void handleUpdate({ maxAllowableAccuracyMeters: clamped });
+    }
   };
 
   const handleTestConnection = async () => {
@@ -134,9 +195,9 @@ export function GeofencingSection() {
     });
   };
 
-  const activeMeta = PROVIDER_METADATA[config.provider] || PROVIDER_METADATA.radar;
+  const activeMeta = PROVIDER_METADATA[config.provider] || PROVIDER_METADATA.native;
 
-  const RADIUS_PRESETS = [50, 100, 200, 500, 1000];
+  const RADIUS_PRESETS = [50, 100, 175, 200, 500, 1000];
 
   return (
     <div className="geofence-settings-container">
@@ -170,7 +231,25 @@ export function GeofencingSection() {
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            {saveStatus === "saving" && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  color: "#0369a1",
+                  background: "#f0f9ff",
+                  border: "1px solid #bae6fd",
+                  padding: "6px 12px",
+                  borderRadius: 20,
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                <Loader2 size={14} className="spin" /> Syncing to Supabase…
+              </span>
+            )}
             {saveStatus === "saved" && (
               <span
                 style={{
@@ -186,7 +265,25 @@ export function GeofencingSection() {
                   fontWeight: 700,
                 }}
               >
-                <Check size={14} /> Saved & Synced
+                <Check size={14} /> Saved to Supabase (Live for all reps)
+              </span>
+            )}
+            {saveStatus === "error" && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  color: "#b91c1c",
+                  background: "#fef2f2",
+                  border: "1px solid #fecaca",
+                  padding: "6px 12px",
+                  borderRadius: 20,
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                <AlertTriangle size={14} /> Sync Failed
               </span>
             )}
             <span
@@ -207,6 +304,27 @@ export function GeofencingSection() {
             </span>
           </div>
         </div>
+        {saveError && (
+          <div
+            role="alert"
+            style={{
+              marginTop: 12,
+              padding: "10px 14px",
+              borderRadius: 10,
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              color: "#991b1b",
+              fontSize: 12.5,
+              fontWeight: 600,
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+            }}
+          >
+            <AlertTriangle size={15} />
+            <span>{saveError}</span>
+          </div>
+        )}
       </div>
 
       {/* ── Provider Cards Selector ── */}
@@ -296,32 +414,51 @@ export function GeofencingSection() {
             <label style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#475569", marginBottom: 6 }}>
               {config.provider === "radar" ? "Publishable Key (Client)" : "API Key / Access Token"}
             </label>
-            <div style={{ position: "relative" }}>
-              <input
-                type={showKey ? "text" : "password"}
-                value={config.apiKey}
-                placeholder={activeMeta.keyPlaceholder}
-                disabled={config.provider === "native"}
-                onChange={(e) => handleUpdate({ apiKey: e.target.value })}
-                style={{
-                  width: "100%",
-                  height: 42,
-                  padding: "0 38px 0 12px",
-                  borderRadius: 10,
-                  border: "1px solid #cbd5e1",
-                  fontSize: 13,
-                  fontFamily: "monospace",
-                  background: config.provider === "native" ? "#f8fafc" : "#ffffff",
-                  boxSizing: "border-box",
-                }}
-              />
+            <div style={{ display: "flex", gap: 8 }}>
+              <div style={{ position: "relative", flex: 1 }}>
+                <input
+                  type={showKey ? "text" : "password"}
+                  value={apiKeyDraft}
+                  placeholder={activeMeta.keyPlaceholder}
+                  disabled={config.provider === "native"}
+                  onChange={(e) => setApiKeyDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && config.provider !== "native") {
+                      e.preventDefault();
+                      void handleUpdate({ apiKey: apiKeyDraft.trim() });
+                    }
+                  }}
+                  style={{
+                    width: "100%",
+                    height: 42,
+                    padding: "0 38px 0 12px",
+                    borderRadius: 10,
+                    border: "1px solid #cbd5e1",
+                    fontSize: 13,
+                    fontFamily: "monospace",
+                    background: config.provider === "native" ? "#f8fafc" : "#ffffff",
+                    boxSizing: "border-box",
+                  }}
+                />
+                {config.provider !== "native" && (
+                  <button
+                    type="button"
+                    onClick={() => setShowKey(!showKey)}
+                    style={{ position: "absolute", right: 10, top: 12, background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
+                  >
+                    {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                )}
+              </div>
               {config.provider !== "native" && (
                 <button
                   type="button"
-                  onClick={() => setShowKey(!showKey)}
-                  style={{ position: "absolute", right: 10, top: 12, background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
+                  onClick={() => void handleUpdate({ apiKey: apiKeyDraft.trim() })}
+                  disabled={saveStatus === "saving" || apiKeyDraft.trim() === (config.apiKey || "")}
+                  className="secondary-button"
+                  style={{ height: 42, padding: "0 14px", fontSize: 12.5, fontWeight: 700 }}
                 >
-                  {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                  Save Key
                 </button>
               )}
             </div>
@@ -334,40 +471,25 @@ export function GeofencingSection() {
             </small>
           </div>
 
-          {/* Secret Key (Radar optional) */}
+          {/* Server Secret Security Notice */}
           {activeMeta.requiresSecret && (
             <div>
               <label style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#475569", marginBottom: 6 }}>
-                Secret Key (Server-to-Server Geofence Sync)
+                Server Secret Key Security
               </label>
-              <div style={{ position: "relative" }}>
-                <input
-                  type={showSecret ? "text" : "password"}
-                  value={config.secretKey || ""}
-                  placeholder="prj_live_sk_..."
-                  onChange={(e) => handleUpdate({ secretKey: e.target.value })}
-                  style={{
-                    width: "100%",
-                    height: 42,
-                    padding: "0 38px 0 12px",
-                    borderRadius: 10,
-                    border: "1px solid #cbd5e1",
-                    fontSize: 13,
-                    fontFamily: "monospace",
-                    boxSizing: "border-box",
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSecret(!showSecret)}
-                  style={{ position: "absolute", right: 10, top: 12, background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-                >
-                  {showSecret ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  fontSize: 12,
+                  color: "#475569",
+                  lineHeight: 1.45,
+                }}
+              >
+                <strong style={{ color: "#0f172a" }}>Managed Server-Side:</strong> Secret keys (<code>prj_live_sk_...</code>) are never stored in browser storage. Configure server-to-server keys in Supabase Edge Function secrets.
               </div>
-              <small style={{ color: "#64748b", fontSize: 11, marginTop: 4, display: "block", minHeight: 30 }}>
-                Required for bulk cloud polygon syncing.
-              </small>
             </div>
           )}
 
@@ -515,62 +637,87 @@ export function GeofencingSection() {
                       transition: "all 0.15s ease",
                     }}
                   >
-                    {rad}m {rad === 500 && "· Retail Standard"}
+                    {rad}m {rad === 175 && "· Recommended"}
                   </button>
                 );
               })}
             </div>
 
             {/* Custom Radius input group */}
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                borderRadius: 8,
-                border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                overflow: "hidden",
-                height: 36,
-                boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
-              }}
-            >
-              <input
-                type="number"
-                min="20"
-                max="5000"
-                value={config.defaultRadiusMeters}
-                onChange={(e) => handleUpdate({ defaultRadiusMeters: Math.max(20, Number(e.target.value) || 100) })}
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <div
                 style={{
-                  width: 75,
-                  height: "100%",
-                  padding: "0 8px",
-                  border: "none",
-                  outline: "none",
-                  fontSize: 13,
-                  fontWeight: 700,
-                  textAlign: "center",
-                  color: "#0f172a",
-                }}
-              />
-              <span
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  color: "#475569",
-                  background: "#f1f5f9",
-                  padding: "0 10px",
-                  height: "100%",
-                  display: "flex",
+                  display: "inline-flex",
                   alignItems: "center",
-                  borderLeft: "1px solid #e2e8f0",
+                  borderRadius: 8,
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  overflow: "hidden",
+                  height: 36,
+                  boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
                 }}
               >
-                meters custom
-              </span>
+                <input
+                  type="number"
+                  min={20}
+                  max={5000}
+                  value={customRadiusDraft}
+                  onChange={(e) => setCustomRadiusDraft(e.target.value)}
+                  onBlur={commitCustomRadius}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitCustomRadius();
+                    }
+                  }}
+                  aria-label="Custom geofence perimeter radius in meters"
+                  style={{
+                    width: 80,
+                    height: "100%",
+                    padding: "0 8px",
+                    border: "none",
+                    outline: "none",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    textAlign: "center",
+                    color: "#0f172a",
+                  }}
+                />
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    color: "#475569",
+                    background: "#f1f5f9",
+                    padding: "0 10px",
+                    height: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    borderLeft: "1px solid #e2e8f0",
+                  }}
+                >
+                  meters (20–5000)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={commitCustomRadius}
+                disabled={
+                  saveStatus === "saving" ||
+                  Number(customRadiusDraft) === config.defaultRadiusMeters
+                }
+                className="primary-button"
+                style={{ height: 36, padding: "0 14px", fontSize: 12 }}
+              >
+                Apply
+              </button>
             </div>
           </div>
           <small style={{ color: "#64748b", fontSize: 12 }}>
-            Represents the maximum allowable distance between a field rep's verified device coordinates and the retail outlet.
+            Maximum allowable distance between a field rep&apos;s verified GPS coordinates and the retail outlet. Changes sync to Supabase immediately for all field devices.
+            {config.updatedAt && (
+              <> · Last updated: {new Date(config.updatedAt).toLocaleString("en-NG")}</>
+            )}
           </small>
         </div>
 
@@ -662,10 +809,18 @@ export function GeofencingSection() {
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <input
                 type="number"
-                min="20"
-                max="500"
-                value={config.maxAllowableAccuracyMeters}
-                onChange={(e) => handleUpdate({ maxAllowableAccuracyMeters: Number(e.target.value) || 120 })}
+                min={20}
+                max={500}
+                value={maxAccuracyDraft}
+                onChange={(e) => setMaxAccuracyDraft(e.target.value)}
+                onBlur={commitMaxAccuracy}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitMaxAccuracy();
+                  }
+                }}
+                aria-label="Maximum allowable GPS accuracy in meters"
                 style={{
                   width: 80,
                   height: 36,
@@ -678,6 +833,18 @@ export function GeofencingSection() {
                 }}
               />
               <span style={{ fontSize: 12, color: "#64748b" }}>meters</span>
+              <button
+                type="button"
+                onClick={commitMaxAccuracy}
+                disabled={
+                  saveStatus === "saving" ||
+                  Number(maxAccuracyDraft) === config.maxAllowableAccuracyMeters
+                }
+                className="secondary-button"
+                style={{ height: 36, padding: "0 12px", fontSize: 12 }}
+              >
+                Apply
+              </button>
             </div>
           </div>
         </div>

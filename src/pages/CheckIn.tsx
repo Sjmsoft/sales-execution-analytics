@@ -73,6 +73,7 @@ import {
   formatDistance,
 } from "./visits/visitsUtils";
 import {
+  loadGeofenceConfigFromSupabase,
   verifyGeofenceWithProvider,
 } from "../services/geofencingIntegrationService";
 import { AttendanceFormSkeleton } from "../components/ui/Skeleton";
@@ -723,8 +724,9 @@ export default function CheckIn() {
     });
   }, [allActiveVisits, adminModalTab, adminModalSearch]);
 
-  // Load available visit outcomes
+  // Sync live organization geofence policy from Supabase & load available visit outcomes
   useEffect(() => {
+    void loadGeofenceConfigFromSupabase();
     async function loadOutcomes() {
       try {
         const outcomes = await getVisitOutcomes();
