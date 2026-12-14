@@ -17,6 +17,10 @@ import {
 } from "lucide-react";
 import { isOutletOnTrade, isOutletOffTrade, type Outlet } from "../../services/referenceService";
 import { distanceInMeters } from "../../pages/visits/visitsUtils";
+import {
+  getGeofenceConfig,
+  type GeofenceIntegrationConfig,
+} from "../../services/geofencingIntegrationService";
 
 // Nigeria center coordinates default
 const NIGERIA_CENTER = { lat: 9.082, lng: 8.6753 };
@@ -92,16 +96,20 @@ interface OutletsMapViewProps {
   outlets: Outlet[];
   onEditOutlet?: (outlet: Outlet) => void;
   staffMap: Map<string, string>;
+  geofenceConfig?: GeofenceIntegrationConfig;
 }
 
 export default function OutletsMapView({
   outlets,
   onEditOutlet,
   staffMap,
+  geofenceConfig,
 }: OutletsMapViewProps) {
+  const activeGeofence = geofenceConfig ?? getGeofenceConfig();
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<any>(null);
   const markersRef = useRef<any[]>([]);
+  const geofenceCircleRef = useRef<any>(null);
   const userMarkerRef = useRef<any>(null);
   const infoWindowRef = useRef<any>(null);
 
@@ -119,9 +127,14 @@ export default function OutletsMapView({
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
   const [customApiKey, setCustomApiKey] = useState(() => {
     if (typeof window === "undefined") return "";
+    const fromGeofence =
+      activeGeofence.provider === "google_maps" && activeGeofence.apiKey
+        ? activeGeofence.apiKey
+        : "";
     return (
       (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ||
       localStorage.getItem("penedge_google_maps_api_key") ||
+      fromGeofence ||
       ""
     );
   });
@@ -322,6 +335,7 @@ export default function OutletsMapView({
             </p>
             <div style="font-size: 11px; color: #64748b; margin-bottom: 8px; border-top: 1px solid #f1f5f9; padding-top: 5px;">
               👤 Manager: <strong style="color: #1f2937;">${esc(managerName)}</strong>
+              <br/>🛡️ Geofence Perimeter: <strong style="color: #065f46;">${activeGeofence.defaultRadiusMeters}m</strong>
               ${outlet.contact_person_phone ? `<br/>📞 <a href="tel:${esc(safePhoneHref)}" style="color: #083e32; font-weight: 600; text-decoration: none;">${esc(outlet.contact_person_phone)}</a>` : ""}
             </div>
             <div style="display: flex; gap: 6px; margin-top: 6px;">
@@ -351,7 +365,44 @@ export default function OutletsMapView({
     if (activeRegion === "all" && mappedOutlets.length > 0 && !selectedOutlet) {
       map.fitBounds(bounds, { top: 50, right: 50, bottom: 50, left: 50 });
     }
-  }, [mappedOutlets, isSdkLoaded, selectedOutlet, staffMap, activeRegion]);
+  }, [mappedOutlets, isSdkLoaded, selectedOutlet, staffMap, activeRegion, activeGeofence.defaultRadiusMeters]);
+
+  // Draw live Geofence Perimeter Circle around the selected outlet
+  useEffect(() => {
+    if (geofenceCircleRef.current) {
+      geofenceCircleRef.current.setMap(null);
+      geofenceCircleRef.current = null;
+    }
+    if (
+      !isSdkLoaded ||
+      !mapInstanceRef.current ||
+      !window.google?.maps ||
+      !selectedOutlet?.gpslatitude ||
+      !selectedOutlet?.gpslongitude
+    ) {
+      return;
+    }
+    geofenceCircleRef.current = new window.google.maps.Circle({
+      map: mapInstanceRef.current,
+      center: {
+        lat: Number(selectedOutlet.gpslatitude),
+        lng: Number(selectedOutlet.gpslongitude),
+      },
+      radius: activeGeofence.defaultRadiusMeters,
+      fillColor: "#059669",
+      fillOpacity: 0.16,
+      strokeColor: "#047857",
+      strokeOpacity: 0.85,
+      strokeWeight: 2,
+      clickable: false,
+    });
+    return () => {
+      if (geofenceCircleRef.current) {
+        geofenceCircleRef.current.setMap(null);
+        geofenceCircleRef.current = null;
+      }
+    };
+  }, [isSdkLoaded, selectedOutlet, activeGeofence.defaultRadiusMeters]);
 
   // Handle Pan to specific outlet
   const handleFocusOutlet = (outlet: Outlet) => {
@@ -735,6 +786,43 @@ export default function OutletsMapView({
                     {selectedOutlet.listing_status === 1 && (
                       <span className="listing-tag listed">Listed</span>
                     )}
+                    <span
+                      className="listing-tag"
+                      style={{
+                        background: "#ecfdf5",
+                        color: "#065f46",
+                        borderColor: "#a7f3d0",
+                      }}
+                    >
+                      {activeGeofence.defaultRadiusMeters}m Geofence
+                    </span>
+                    {userLocation &&
+                      selectedOutlet.gpslatitude &&
+                      selectedOutlet.gpslongitude &&
+                      (() => {
+                        const dist = Math.round(
+                          distanceInMeters(
+                            { latitude: userLocation.lat, longitude: userLocation.lng },
+                            {
+                              latitude: Number(selectedOutlet.gpslatitude),
+                              longitude: Number(selectedOutlet.gpslongitude),
+                            }
+                          )
+                        );
+                        const inside = dist <= activeGeofence.defaultRadiusMeters;
+                        return (
+                          <span
+                            className="listing-tag"
+                            style={{
+                              background: inside ? "#dcfce7" : "#fef3c7",
+                              color: inside ? "#166534" : "#92400e",
+                              borderColor: inside ? "#86efac" : "#fde68a",
+                            }}
+                          >
+                            {inside ? `Inside (${dist}m)` : `Outside (${dist}m)`}
+                          </span>
+                        );
+                      })()}
                   </div>
                   <p className="floating-address">
                     📍 {selectedOutlet.address || ""}, {selectedOutlet.lga || ""}{" "}

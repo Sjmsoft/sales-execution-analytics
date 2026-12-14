@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertCircle,
   Building2,
@@ -8,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Compass,
   Crosshair,
   Info,
   LayoutGrid,
@@ -50,6 +52,11 @@ import {
   isAdminRole,
 } from "../services/dataScopeService";
 import { getCurrentPosition, formatGpsError, distanceInMeters } from "./visits/visitsUtils";
+import {
+  getGeofenceConfig,
+  loadGeofenceConfigFromSupabase,
+  type GeofenceIntegrationConfig,
+} from "../services/geofencingIntegrationService";
 import OutletsMapView from "../components/outlets/OutletsMapView";
 import { OutletsSkeleton } from "../components/ui/Skeleton";
 import { useMinimumLoading } from "../hooks/useMinimumLoading";
@@ -179,6 +186,19 @@ export default function Outlets() {
   >([]);
   const [configuredRegions, setConfiguredRegions] = useState<RegionItem[]>([]);
   const [configuredOutletTypes, setConfiguredOutletTypes] = useState<OutletTypeItem[]>([]);
+  const [geofenceConfig, setGeofenceConfig] = useState<GeofenceIntegrationConfig>(() =>
+    getGeofenceConfig()
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadGeofenceConfigFromSupabase().then((remote) => {
+      if (!cancelled) setGeofenceConfig(remote);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Mobile viewport detection
   const [isMobile, setIsMobile] = useState(() =>
@@ -998,6 +1018,91 @@ export default function Outlets() {
         </button>
       </section>
 
+      {/* ── Active Geofence Policy Strip (Synced from Settings → Geofencing) ── */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 10,
+          padding: "10px 14px",
+          borderRadius: 12,
+          background: "#f0fdf9",
+          border: "1px solid #a7f3d0",
+          marginBottom: 14,
+          fontSize: "0.8rem",
+          color: "#065f46",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800, color: "#064e3b" }}>
+            <Compass size={15} /> Active Geofence Policy:
+          </span>
+          <span
+            style={{
+              padding: "2px 8px",
+              borderRadius: 6,
+              background: "#ffffff",
+              border: "1px solid #a7f3d0",
+              fontWeight: 700,
+            }}
+          >
+            Perimeter Radius: <strong>{geofenceConfig.defaultRadiusMeters}m</strong>
+          </span>
+          <span
+            style={{
+              padding: "2px 8px",
+              borderRadius: 6,
+              background: "#ffffff",
+              border: "1px solid #a7f3d0",
+              fontWeight: 700,
+            }}
+          >
+            Mode:{" "}
+            <strong>
+              {geofenceConfig.enforcementMode === "strict"
+                ? "Strict Lock"
+                : geofenceConfig.enforcementMode === "warning"
+                ? "Warning + Justification"
+                : "Audit Only"}
+            </strong>
+          </span>
+          <span
+            style={{
+              padding: "2px 8px",
+              borderRadius: 6,
+              background: "#ffffff",
+              border: "1px solid #a7f3d0",
+              fontWeight: 600,
+            }}
+          >
+            Max GPS Accuracy: <strong>≤ {geofenceConfig.maxAllowableAccuracyMeters}m</strong>
+          </span>
+        </div>
+
+        {isAdmin && (
+          <Link
+            to="/settings?tab=geofencing"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              padding: "4px 11px",
+              borderRadius: 8,
+              background: "#075544",
+              color: "#ffffff",
+              fontSize: "0.76rem",
+              fontWeight: 700,
+              textDecoration: "none",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Configure Geofencing →
+          </Link>
+        )}
+      </div>
+
       {error && (
         <div className="outlet-error" role="alert">
           <div className="outlet-error-left">
@@ -1271,6 +1376,7 @@ export default function Outlets() {
           outlets={filteredOutlets}
           onEditOutlet={isAdmin ? openEditDialog : undefined}
           staffMap={staffMap}
+          geofenceConfig={geofenceConfig}
         />
       ) : effectiveViewMode === "grid" ? (
         /* ── DESKTOP GRID VIEW ── */
@@ -1381,10 +1487,10 @@ export default function Outlets() {
                   {hasGps ? (
                     <span
                       className="gps-status-pill calibrated"
-                      title={`GPS Accuracy: ~${Math.round(outlet.registrationaccuracymeters || 10)}m`}
+                      title={`GPS Accuracy: ~${Math.round(outlet.registrationaccuracymeters || 10)}m · Active Geofence Perimeter: ${geofenceConfig.defaultRadiusMeters}m`}
                     >
                       <Check size={11} />
-                      <span>GPS Calibrated</span>
+                      <span>GPS · {geofenceConfig.defaultRadiusMeters}m</span>
                     </span>
                   ) : (
                     <span
@@ -2055,7 +2161,9 @@ export default function Outlets() {
                             <span>Verification for field attendance</span>
                           </div>
                         </div>
-                        <span className="gps-accuracy-chip">High Accuracy</span>
+                        <span className="gps-accuracy-chip">
+                          {geofenceConfig.defaultRadiusMeters}m Geofence
+                        </span>
                       </div>
 
                       {/* Coordinates Display Box */}
@@ -2078,11 +2186,32 @@ export default function Outlets() {
                               <span className="coord-val">{Number(form.longitude).toFixed(6)}</span>
                             </div>
                           </div>
-                          {form.accuracy && (
-                            <div className="coord-meta-sub">
-                              <span>Estimated accuracy: ~{Math.round(form.accuracy)}m</span>
-                            </div>
-                          )}
+                          <div className="coord-meta-sub">
+                            <span>
+                              {form.accuracy
+                                ? `Estimated accuracy: ~${Math.round(form.accuracy)}m · `
+                                : ""}
+                              Enforced perimeter: <strong>{geofenceConfig.defaultRadiusMeters}m</strong>
+                            </span>
+                          </div>
+                          {form.accuracy !== null &&
+                            form.accuracy > geofenceConfig.maxAllowableAccuracyMeters && (
+                              <div
+                                role="alert"
+                                style={{
+                                  marginTop: 8,
+                                  padding: "7px 10px",
+                                  borderRadius: 8,
+                                  background: "#fffbeb",
+                                  border: "1px solid #fde68a",
+                                  color: "#92400e",
+                                  fontSize: "0.75rem",
+                                  lineHeight: 1.4,
+                                }}
+                              >
+                                Captured accuracy (~{Math.round(form.accuracy)}m) exceeds the active geofence accuracy limit ({geofenceConfig.maxAllowableAccuracyMeters}m). Recalibrating outdoors is recommended.
+                              </div>
+                            )}
                         </div>
                       ) : (
                         <div className="gps-pending-banner">
