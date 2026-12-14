@@ -1795,9 +1795,7 @@ export default function CheckIn() {
               <div className="checkin-field-label">
                 <span>Sign-Off Evidence Photo <span className="req">*</span></span>
                 <span style={{ fontSize: 11.5, fontWeight: 500, color: "#64748b" }}>
-                  {canAdminCheckOut
-                    ? "Live camera or gallery (Admin/HR) · Watermarked"
-                    : "Live camera capture required · Auto-watermarked"}
+                  Live camera or gallery upload · Auto-watermarked &amp; compressed
                 </span>
               </div>
               <div className="checkin-photo-capture-box">
@@ -1825,29 +1823,27 @@ export default function CheckIn() {
                     />
                   </label>
 
-                  {canAdminCheckOut && (
-                    <label className={`checkin-photo-btn checkin-photo-btn-upload ${photoSource === "upload" && checkoutPhoto ? "active-source" : ""}`}>
-                      <Upload size={16} />
-                      <span>
-                        {isCompressingPhoto && photoSource === "upload"
-                          ? "Compressing..."
-                          : checkoutPhoto && photoSource === "upload"
-                            ? "Change Uploaded Photo"
-                            : "Upload Photo (Admin)"}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        style={{ display: "none" }}
-                        disabled={isCompressingPhoto}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) void handlePhotoCapture(file, "upload");
-                          e.currentTarget.value = "";
-                        }}
-                      />
-                    </label>
-                  )}
+                  <label className={`checkin-photo-btn checkin-photo-btn-upload ${photoSource === "upload" && checkoutPhoto ? "active-source" : ""}`}>
+                    <Upload size={16} />
+                    <span>
+                      {isCompressingPhoto && photoSource === "upload"
+                        ? "Compressing..."
+                        : checkoutPhoto && photoSource === "upload"
+                          ? "Change Uploaded Photo"
+                          : "Upload from Gallery"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      style={{ display: "none" }}
+                      disabled={isCompressingPhoto}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void handlePhotoCapture(file, "upload");
+                        e.currentTarget.value = "";
+                      }}
+                    />
+                  </label>
                 </div>
 
                 {isCompressingPhoto && (
