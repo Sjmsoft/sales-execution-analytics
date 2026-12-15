@@ -9,6 +9,8 @@ export type UserLiveLocation = {
   label?: string;
 };
 
+export type LocationPermissionState = "granted" | "prompt" | "denied" | "unsupported" | "unknown";
+
 const STORAGE_KEY_PREFIX = "penedge_user_live_coords";
 
 // In-flight deduplication across concurrent callers
@@ -89,6 +91,10 @@ export function useUserLocation(userId?: string | null) {
 
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [locationError, setLocationError] = useState<string | null>(null);
+  const [permissionState, setPermissionState] = useState<LocationPermissionState>(() => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) return "unsupported";
+    return "unknown";
+  });
   const [lastCalibratedAt, setLastCalibratedAt] = useState<Date | null>(() => {
     return userLocation ? new Date(userLocation.timestamp) : null;
   });
@@ -125,6 +131,7 @@ export function useUserLocation(userId?: string | null) {
           // Apply sensor stabilization filter
           const stableData = stabilizeUserLocation(userLocationRef.current, rawData);
 
+          setPermissionState("granted");
           setUserLocation(stableData);
           setLastCalibratedAt(new Date());
 
@@ -140,6 +147,10 @@ export function useUserLocation(userId?: string | null) {
 
           return stableData;
         } catch (err: unknown) {
+          const maybeGeo = err as { code?: number } | null;
+          if (maybeGeo && maybeGeo.code === 1) {
+            setPermissionState("denied");
+          }
           const msg = formatGpsError(err);
           setLocationError(msg);
           console.warn("Unable to acquire live user location:", err);
@@ -156,25 +167,66 @@ export function useUserLocation(userId?: string | null) {
     [userId]
   );
 
-  // Auto-acquire current location upon mount / when user signs in
+  // Check browser geolocation permission state without triggering a prompt.
+  // CRITICAL FOR MOBILE (Android Chrome / iOS Safari / PWA):
+  // Only auto-acquire location silently if permission is ALREADY "granted".
+  // Never call getCurrentPosition() automatically on page load when "prompt" or "unknown",
+  // because mobile browsers auto-block unprompted geolocation requests ("Not Allowed").
   useEffect(() => {
     let isMounted = true;
+    let permissionStatusRef: PermissionStatus | null = null;
 
-    async function autoAcquire() {
-      // If we don't have userLocation or cached location is older than 5 minutes, auto-recalibrate
-      const isStale = !userLocationRef.current || Date.now() - userLocationRef.current.timestamp > 5 * 60 * 1000;
-      if (isStale) {
-        const result = await recalibrate({ timeoutMs: 9000, maximumAgeMs: 10000 });
-        if (isMounted && !result && !userLocationRef.current) {
-          // Keep existing or handle notice gracefully
+    async function checkPermissionAndAutoAcquire() {
+      if (typeof navigator === "undefined" || !navigator.geolocation) {
+        if (isMounted) setPermissionState("unsupported");
+        return;
+      }
+
+      if (navigator.permissions && typeof navigator.permissions.query === "function") {
+        try {
+          const status = await navigator.permissions.query({
+            name: "geolocation" as PermissionName,
+          });
+          if (!isMounted) return;
+          permissionStatusRef = status;
+          setPermissionState(status.state as LocationPermissionState);
+
+          status.onchange = () => {
+            if (!isMounted) return;
+            const nextState = status.state as LocationPermissionState;
+            setPermissionState(nextState);
+            if (nextState === "granted") {
+              setLocationError(null);
+              void recalibrate({ timeoutMs: 9000, maximumAgeMs: 10000 });
+            }
+          };
+
+          if (status.state === "granted") {
+            const isStale =
+              !userLocationRef.current ||
+              Date.now() - userLocationRef.current.timestamp > 5 * 60 * 1000;
+            if (isStale) {
+              await recalibrate({ timeoutMs: 9000, maximumAgeMs: 10000 });
+            }
+          }
+          return;
+        } catch {
+          // Permissions API query unsupported on some mobile Safari builds — wait for user tap
         }
+      }
+
+      if (isMounted) {
+        setPermissionState("prompt");
       }
     }
 
-    void autoAcquire();
+    void checkPermissionAndAutoAcquire();
 
     return () => {
       isMounted = false;
+      if (permissionStatusRef) {
+        permissionStatusRef.onchange = null;
+      }
     };
   }, [recalibrate]);
 
@@ -182,6 +234,7 @@ export function useUserLocation(userId?: string | null) {
     userLocation,
     isLocating,
     locationError,
+    permissionState,
     lastCalibratedAt,
     recalibrate,
   };

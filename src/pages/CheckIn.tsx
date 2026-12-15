@@ -441,6 +441,7 @@ export default function CheckIn() {
   const {
     userLocation,
     isLocating: isLocatingUser,
+    permissionState: locationPermissionState,
     recalibrate: recalibrateUserLocation,
   } = useUserLocation(staff?.id);
 
@@ -1000,12 +1001,18 @@ export default function CheckIn() {
     }
   }
 
-  // Auto-verify GPS when selected outlet is loaded / changed
+  // Auto-verify GPS ONLY when browser location permission is ALREADY granted.
+  // Avoids unprompted geolocation requests on mobile that cause Chrome/Safari to auto-block ("Not Allowed").
   useEffect(() => {
-    if (selectedOutlet && gpsStatus === "idle" && pageStatus === "idle") {
+    if (
+      selectedOutlet &&
+      gpsStatus === "idle" &&
+      pageStatus === "idle" &&
+      locationPermissionState === "granted"
+    ) {
       void handleVerifyGps(false);
     }
-  }, [selectedOutlet, gpsStatus, pageStatus]);
+  }, [selectedOutlet, gpsStatus, pageStatus, locationPermissionState]);
 
   // Check-In Submission Handler with strict geofence verification before commit
   async function handleSubmitCheckIn() {
@@ -1648,6 +1655,112 @@ export default function CheckIn() {
             aria-label="Dismiss message"
           >
             <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {/* ── Mobile Location Permission Banner (User-Gesture Safe) ── */}
+      {locationPermissionState === "denied" && (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 12,
+            padding: "14px 16px",
+            marginBottom: 14,
+            borderRadius: 12,
+            background: "#fef2f2",
+            border: "1px solid #fecaca",
+            color: "#991b1b",
+            fontSize: "0.82rem",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 10, flex: "1 1 280px" }}>
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <strong style={{ display: "block", fontSize: "0.88rem", marginBottom: 4 }}>
+                Location Permission Is Blocked (&ldquo;Not Allowed&rdquo;)
+              </strong>
+              <p style={{ margin: "0 0 4px", lineHeight: 1.45 }}>
+                Your mobile browser previously blocked location access for this app. To re-enable GPS check-in:
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.5 }}>
+                <li><strong>Android Chrome:</strong> Tap the tune/lock icon beside the URL bar → <em>Permissions</em> → <em>Location</em> → <strong>Allow</strong>, then tap Retry.</li>
+                <li><strong>iPhone / iPad (Safari):</strong> Open <em>Settings → Privacy &amp; Security → Location Services → Safari Websites</em> → <strong>While Using the App</strong>.</li>
+              </ul>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void recalibrateUserLocation({ timeoutMs: 10000 })}
+            disabled={isLocatingUser}
+            style={{
+              padding: "8px 14px",
+              borderRadius: 8,
+              border: "1px solid #dc2626",
+              background: "#dc2626",
+              color: "#ffffff",
+              fontSize: "0.8rem",
+              fontWeight: 700,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+              alignSelf: "center",
+            }}
+          >
+            {isLocatingUser ? "Checking…" : "Retry Location"}
+          </button>
+        </div>
+      )}
+
+      {locationPermissionState === "prompt" && !userLocation && pageStatus === "idle" && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 10,
+            padding: "12px 16px",
+            marginBottom: 14,
+            borderRadius: 12,
+            background: "#eff6ff",
+            border: "1px solid #bfdbfe",
+            color: "#1e40af",
+            fontSize: "0.82rem",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <LocateFixed size={18} style={{ flexShrink: 0 }} />
+            <span>
+              <strong>Enable Location for GPS Check-In:</strong> Tap the button to allow location access cleanly on your device.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (selectedOutlet) {
+                void handleVerifyGps(true);
+              } else {
+                void recalibrateUserLocation({ timeoutMs: 10000 });
+              }
+            }}
+            disabled={isLocatingUser}
+            style={{
+              padding: "7px 14px",
+              borderRadius: 8,
+              border: "none",
+              background: "#1d4ed8",
+              color: "#ffffff",
+              fontSize: "0.8rem",
+              fontWeight: 700,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {isLocatingUser ? "Locating…" : "Enable Location Access"}
           </button>
         </div>
       )}
