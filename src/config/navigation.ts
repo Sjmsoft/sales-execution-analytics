@@ -62,8 +62,8 @@ const allStaffRoles = [
 
 export const navigationItems: NavigationItem[] = [
   { label: "Dashboard", path: "/", icon: "dashboard", roles: [...executiveRoles, "trade_marketing_manager", "tmm", "finance_accounts_manager", "fin"] },
-  { label: "TMM Dashboard", path: "/tmm-dashboard", icon: "dashboard", roles: ["administrator", "admin", "trade_marketing_manager", "tmm"] },
-  { label: "Finance Hub", path: "/finance", icon: "finance", roles: ["administrator", "admin", "finance_accounts_manager", "fin"] },
+  { label: "TMM Dashboard", path: "/tmm-dashboard", icon: "dashboard", roles: ["trade_marketing_manager", "tmm"] },
+  { label: "Finance Hub", path: "/finance", icon: "finance", roles: ["finance_accounts_manager", "fin"] },
   { label: "Invoicing", path: "/finance?tab=invoicing", icon: "fin_invoicing", roles: ["finance_accounts_manager", "fin"] },
   { label: "Credit Notes", path: "/finance?tab=credit_notes", icon: "fin_credit_notes", roles: ["finance_accounts_manager", "fin"] },
   { label: "Purchase Orders", path: "/finance?tab=purchase_orders", icon: "fin_po", roles: ["finance_accounts_manager", "fin"] },

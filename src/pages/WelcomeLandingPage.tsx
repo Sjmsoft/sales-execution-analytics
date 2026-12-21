@@ -22,6 +22,7 @@ import {
   getEffectiveRoleKey,
   isExecutiveRole,
   isFieldBaOrVsrRole,
+  isFinanceManagerRole,
   isTradeMarketingManagerRole,
 } from "../services/dataScopeService";
 import "./WelcomeLandingPage.css";
@@ -36,8 +37,10 @@ export default function WelcomeLandingPage() {
   const isBA = isFieldBaOrVsrRole(staff, role);
   const isExecutive = isExecutiveRole(staff, role);
   const isTMM = isTradeMarketingManagerRole(staff, role);
+  const isFIN = isFinanceManagerRole(staff, role);
   const isAttendanceExcluded =
     isTMM ||
+    isFIN ||
     roleKey === "regional_sales_manager" ||
     roleKey === "rsm" ||
     roleKey === "sales_executive" ||
@@ -209,6 +212,32 @@ export default function WelcomeLandingPage() {
                   >
                     <BarChart3 size={16} />
                     <span>Attendance History</span>
+                  </button>
+                </>
+              ) : isFIN ? (
+                <>
+                  <button
+                    type="button"
+                    className="pen-setup-primary-btn"
+                    onClick={() => navigate("/")}
+                    style={{ height: "46px", fontSize: "14px", padding: "0 22px" }}
+                  >
+                    <LayoutDashboard size={18} />
+                    <span>Launch Finance Hub</span>
+                    <ArrowRight size={16} />
+                  </button>
+                </>
+              ) : isTMM ? (
+                <>
+                  <button
+                    type="button"
+                    className="pen-setup-primary-btn"
+                    onClick={() => navigate("/")}
+                    style={{ height: "46px", fontSize: "14px", padding: "0 22px" }}
+                  >
+                    <LayoutDashboard size={18} />
+                    <span>Launch Trade Marketing Dashboard</span>
+                    <ArrowRight size={16} />
                   </button>
                 </>
               ) : isExecutive ? (

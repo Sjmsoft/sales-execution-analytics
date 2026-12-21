@@ -36,9 +36,7 @@ import {
 import AppLayout from "./components/layout/AppLayout";
 import ProtectedRoute from "./routes/ProtectedRoute";
 import {
-  canAccessFinance,
   canAccessInventory,
-  isAdminRole,
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
@@ -81,7 +79,7 @@ function InventoryRoute({ children }: { children: React.ReactNode }) {
 function FinanceRoute({ children }: { children: React.ReactNode }) {
   const { staff, role, loading } = useAuth();
   if (loading) return null;
-  if (canAccessFinance(staff, role)) {
+  if (isFinanceManagerRole(staff, role)) {
     return <>{children}</>;
   }
   if (isTradeMarketingManagerRole(staff, role)) {
@@ -96,8 +94,11 @@ function FinanceRoute({ children }: { children: React.ReactNode }) {
 function TmmRoute({ children }: { children: React.ReactNode }) {
   const { staff, role, loading } = useAuth();
   if (loading) return null;
-  if (isTradeMarketingManagerRole(staff, role) || isAdminRole(staff, role)) {
+  if (isTradeMarketingManagerRole(staff, role)) {
     return <>{children}</>;
+  }
+  if (isFinanceManagerRole(staff, role)) {
+    return <Navigate to="/finance" replace />;
   }
   if (isExecutiveRole(staff, role)) {
     return <Navigate to="/" replace />;
@@ -109,6 +110,15 @@ function TmmRoute({ children }: { children: React.ReactNode }) {
 }
 
 
+
+function NonFinanceRoute({ children }: { children: React.ReactNode }) {
+  const { staff, role, loading } = useAuth();
+  if (loading) return null;
+  if (isFinanceManagerRole(staff, role)) {
+    return <Navigate to="/finance" replace />;
+  }
+  return <>{children}</>;
+}
 
 function BaRestrictedRoute({ children }: { children: React.ReactNode }) {
   const { staff, role, loading } = useAuth();
@@ -190,7 +200,7 @@ function ApplicationRoutes() {
                   element={<HomeDashboardRoute />}
                 />
 
-                {/* Finance & Accounts Hub (FIN & Admin only) */}
+                {/* Finance & Accounts Hub (FIN only) */}
                 <Route
                   path="/finance"
                   element={
@@ -200,7 +210,7 @@ function ApplicationRoutes() {
                   }
                 />
 
-                {/* Trade Marketing Manager Dashboard (TMM & Admin only) */}
+                {/* Trade Marketing Manager Dashboard (TMM only) */}
                 <Route
                   path="/tmm-dashboard"
                   element={
@@ -242,25 +252,41 @@ function ApplicationRoutes() {
                   element={<Messages />}
                 />
 
-                {/* Sales: Available to BA, sales reps, and managers */}
+                {/* Sales: Available to BA, sales reps, and managers (Finance uses Finance Hub) */}
                 <Route
                   path="/sales"
-                  element={<Sales />}
+                  element={
+                    <NonFinanceRoute>
+                      <Sales />
+                    </NonFinanceRoute>
+                  }
                 />
 
                 <Route
                   path="/sales/tracker"
-                  element={<Sales />}
+                  element={
+                    <NonFinanceRoute>
+                      <Sales />
+                    </NonFinanceRoute>
+                  }
                 />
 
                 <Route
                   path="/sales/new"
-                  element={<NewSalePage />}
+                  element={
+                    <NonFinanceRoute>
+                      <NewSalePage />
+                    </NonFinanceRoute>
+                  }
                 />
 
                 <Route
                   path="/new-sale"
-                  element={<NewSalePage />}
+                  element={
+                    <NonFinanceRoute>
+                      <NewSalePage />
+                    </NonFinanceRoute>
+                  }
                 />
 
                 {/* Outlets Directory: Restricted from BA */}

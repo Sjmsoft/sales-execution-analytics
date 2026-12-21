@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  ClipboardList,
   Download,
   Landmark,
   Plus,
@@ -815,9 +814,6 @@ export default function FinanceDashboard() {
               >
                 <Download size={13} /> Export CSV
               </button>
-              <Link to="/sales" style={{ ...primaryBtn, textDecoration: "none" }}>
-                <ClipboardList size={14} /> Open Full Sales / Invoice Hub
-              </Link>
             </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>

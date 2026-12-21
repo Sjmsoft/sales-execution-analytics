@@ -95,10 +95,10 @@ export function isFinanceManagerRole(staff: any | null, role: any | null): boole
 }
 
 /**
- * Checks whether the user can access the Finance & Accounts Hub (Admin & FIN).
+ * Checks whether the user can access the Finance & Accounts Hub (FIN only).
  */
 export function canAccessFinance(staff: any | null, role: any | null): boolean {
-  return isAdminRole(staff, role) || isFinanceManagerRole(staff, role);
+  return isFinanceManagerRole(staff, role);
 }
 
 /**

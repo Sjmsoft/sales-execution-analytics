@@ -33,7 +33,6 @@ import { useAuth } from "../../context/AuthContext";
 import { getUnreadNotificationsCount, subscribeNotifications } from "../../services/notificationService";
 import { getUnreadMessagesCount, messagingEvents } from "../../services/messagingService";
 import {
-  canAccessFinance,
   canAccessInventory,
   getEffectiveRoleKey,
   isAdminRole,
@@ -94,7 +93,6 @@ export default function MobileNav({
   const isFIN = isFinanceManagerRole(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
   const hasInventoryAccess = canAccessInventory(staff, role);
-  const hasFinanceAccess = canAccessFinance(staff, role);
   const isVsr =
     roleKey === "vsr" ||
     roleKey === "van_sales_rep" ||
@@ -134,8 +132,6 @@ export default function MobileNav({
         title: "Field & Trade Operations",
         items: [
           ...(isExecutive || isTMM || isFIN ? [{ label: isTMM ? "TMM Dashboard" : isFIN ? "Finance Hub" : "Dashboard", path: "/", icon: LayoutDashboard, badge: "Home" }] : []),
-          ...(isAdmin ? [{ label: "TMM Dashboard", path: "/tmm-dashboard", icon: LayoutDashboard, badge: "TMM" }] : []),
-          ...(isAdmin && hasFinanceAccess ? [{ label: "Finance Hub", path: "/finance", icon: Landmark, badge: "FIN" }] : []),
           { label: "Messages & Calls", path: "/messages", icon: MessageSquare, badge: unreadMsgCount > 0 ? `${unreadMsgCount} new` : "Live" },
           { label: "Notifications Hub", path: "/notifications", icon: Bell, badge: unreadNotifCount > 0 ? `${unreadNotifCount}` : null },
           {
@@ -193,7 +189,7 @@ export default function MobileNav({
             },
           ]),
     ],
-    [isAdmin, isExecutive, isTMM, isFIN, isBA, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess, hasFinanceAccess],
+    [isAdmin, isExecutive, isTMM, isFIN, isBA, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess],
   );
 
   // Filtered drawer items for search

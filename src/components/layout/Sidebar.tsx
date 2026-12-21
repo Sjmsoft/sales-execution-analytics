@@ -40,7 +40,6 @@ import BrandLogo3D from "../brand/BrandLogo3D";
 import { getUnreadNotificationsCount, subscribeNotifications } from "../../services/notificationService";
 import { getUnreadMessagesCount, messagingEvents } from "../../services/messagingService";
 import {
-  canAccessFinance,
   canAccessInventory,
   getEffectiveRoleKey,
   isAdminRole,
@@ -170,7 +169,6 @@ export default function Sidebar({
   const isFIN = isFinanceManagerRole(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
   const hasInventoryAccess = canAccessInventory(staff, role);
-  const hasFinanceAccess = canAccessFinance(staff, role);
 
   // Filter items visible to this role
   const visibleItems = useMemo(
@@ -214,13 +212,13 @@ export default function Sidebar({
           if (item.path === "/") {
             return isExecutive || isTMM || isFIN;
           }
-          // Dedicated TMM Dashboard link visible to Admin only (TMM accesses it at /)
+          // Dedicated TMM Dashboard link hidden from other roles including Admin (TMM accesses it at /)
           if (item.path === "/tmm-dashboard") {
-            return isAdmin;
+            return false;
           }
-          // Dedicated Finance Hub link visible to Admin only (FIN accesses it at /)
+          // Dedicated Finance Hub link hidden from other roles including Admin (FIN accesses it at /)
           if (item.path === "/finance") {
-            return isAdmin && hasFinanceAccess;
+            return false;
           }
           // Inventory Management: Admin & NSM only
           if (item.path === "/inventory") {
@@ -249,7 +247,7 @@ export default function Sidebar({
           }
           return item;
         }),
-    [roleKey, isAdmin, isExecutive, isTMM, isFIN, isBA, hasInventoryAccess, hasFinanceAccess]
+    [roleKey, isAdmin, isExecutive, isTMM, isFIN, isBA, hasInventoryAccess]
   );
 
   // Filter items by search query if user is searching
