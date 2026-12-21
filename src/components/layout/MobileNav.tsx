@@ -3,12 +3,17 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   BarChart3,
   Bell,
+  BookOpen,
+  Boxes,
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
+  FileMinus2,
+  FileText,
   Gauge,
   Grid,
   History,
+  Landmark,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -17,6 +22,7 @@ import {
   Plus,
   Search,
   Settings,
+  ShoppingBag,
   ShoppingCart,
   Store,
   Target,
@@ -27,10 +33,14 @@ import { useAuth } from "../../context/AuthContext";
 import { getUnreadNotificationsCount, subscribeNotifications } from "../../services/notificationService";
 import { getUnreadMessagesCount, messagingEvents } from "../../services/messagingService";
 import {
+  canAccessFinance,
+  canAccessInventory,
   getEffectiveRoleKey,
   isAdminRole,
   isExecutiveRole,
   isFieldBaOrVsrRole,
+  isFinanceManagerRole,
+  isTradeMarketingManagerRole,
 } from "../../services/dataScopeService";
 
 type MobileNavProps = {
@@ -80,12 +90,17 @@ export default function MobileNav({
   const roleKey = getEffectiveRoleKey(staff, role);
   const isAdmin = isAdminRole(staff, role);
   const isExecutive = isExecutiveRole(staff, role);
+  const isTMM = isTradeMarketingManagerRole(staff, role);
+  const isFIN = isFinanceManagerRole(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
+  const hasInventoryAccess = canAccessInventory(staff, role);
+  const hasFinanceAccess = canAccessFinance(staff, role);
   const isVsr =
     roleKey === "vsr" ||
     roleKey === "van_sales_rep" ||
     roleKey === "van_sales_representative";
   const isAttendanceExcluded =
+    isTMM ||
     roleKey === "regional_sales_manager" ||
     roleKey === "rsm" ||
     roleKey === "sales_executive" ||
@@ -95,15 +110,36 @@ export default function MobileNav({
 
   // Main drawer navigation groups
   const navSections = useMemo(
-    () => [
+    () =>
+      isFIN
+        ? [
+            {
+              title: "Finance & Accounts",
+              items: [
+                { label: "Finance Hub", path: "/", icon: LayoutDashboard, badge: "Home" },
+                { label: "Invoicing", path: "/finance?tab=invoicing", icon: FileText, badge: null },
+                { label: "Credit Notes", path: "/finance?tab=credit_notes", icon: FileMinus2, badge: null },
+                { label: "Purchase Orders", path: "/finance?tab=purchase_orders", icon: ShoppingBag, badge: null },
+                { label: "Inventory", path: "/finance?tab=inventory", icon: Boxes, badge: null },
+                { label: "Bank & Recon.", path: "/finance?tab=banking", icon: Landmark, badge: null },
+                { label: "Reports", path: "/finance?tab=reports", icon: BarChart3, badge: null },
+                { label: "User Guide", path: "/finance?tab=guide", icon: BookOpen, badge: null },
+                { label: "Notifications Hub", path: "/notifications", icon: Bell, badge: unreadNotifCount > 0 ? `${unreadNotifCount}` : null },
+                { label: "Account & Password", path: "/settings?tab=security", icon: Settings, badge: null },
+              ],
+            },
+          ]
+        : [
       {
         title: "Field & Trade Operations",
         items: [
-          ...(isExecutive ? [{ label: "Dashboard", path: "/", icon: LayoutDashboard, badge: "Home" }] : []),
+          ...(isExecutive || isTMM || isFIN ? [{ label: isTMM ? "TMM Dashboard" : isFIN ? "Finance Hub" : "Dashboard", path: "/", icon: LayoutDashboard, badge: "Home" }] : []),
+          ...(isAdmin ? [{ label: "TMM Dashboard", path: "/tmm-dashboard", icon: LayoutDashboard, badge: "TMM" }] : []),
+          ...(isAdmin && hasFinanceAccess ? [{ label: "Finance Hub", path: "/finance", icon: Landmark, badge: "FIN" }] : []),
           { label: "Messages & Calls", path: "/messages", icon: MessageSquare, badge: unreadMsgCount > 0 ? `${unreadMsgCount} new` : "Live" },
           { label: "Notifications Hub", path: "/notifications", icon: Bell, badge: unreadNotifCount > 0 ? `${unreadNotifCount}` : null },
           {
-            label: isVsr
+            label: isVsr || isTMM
               ? "Outlet Trade Visit"
               : isBA
               ? "Daily Attendance"
@@ -114,6 +150,7 @@ export default function MobileNav({
           },
           { label: "Outlet Visits History", path: "/visits", icon: History, badge: null },
           ...(!isBA ? [{ label: "Outlets Directory", path: "/outlets", icon: Store, badge: null }] : []),
+          ...(hasInventoryAccess ? [{ label: "Inventory Control", path: "/inventory", icon: Boxes, badge: "Admin" }] : []),
           { label: "Sales Transactions", path: "/sales", icon: ShoppingCart, badge: null },
           { label: "Record New Sale", path: "/sales/new", icon: Plus, badge: "Action" },
           { label: "Sales Targets", path: "/targets", icon: Target, badge: null },
@@ -156,7 +193,7 @@ export default function MobileNav({
             },
           ]),
     ],
-    [isAdmin, isExecutive, isBA, isAttendanceExcluded, unreadNotifCount, unreadMsgCount],
+    [isAdmin, isExecutive, isTMM, isFIN, isBA, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess, hasFinanceAccess],
   );
 
   // Filtered drawer items for search
@@ -182,17 +219,17 @@ export default function MobileNav({
         <div className="mobile-bottom-nav-inner">
           {/* 1. Tab 1: Executive Home or Field Sales */}
           <NavLink
-            to={isExecutive ? "/" : "/sales"}
-            end={isExecutive}
+            to={isExecutive || isTMM || isFIN ? "/" : "/sales"}
+            end={isExecutive || isTMM || isFIN}
             className={({ isActive }) =>
               `mobile-nav-tab ${isActive ? "active" : ""}`
             }
-            aria-label={isExecutive ? "Dashboard" : "Sales"}
+            aria-label={isExecutive || isTMM || isFIN ? "Dashboard" : "Sales"}
           >
             <div className="tab-icon-wrap">
-              {isExecutive ? <LayoutDashboard size={20} /> : <ShoppingCart size={20} />}
+              {isExecutive || isTMM || isFIN ? <LayoutDashboard size={20} /> : <ShoppingCart size={20} />}
             </div>
-            <span className="tab-label">{isExecutive ? "Home" : "Sales"}</span>
+            <span className="tab-label">{isExecutive || isTMM || isFIN ? "Home" : "Sales"}</span>
           </NavLink>
 
           {/* 2. Tab 2: Messages & Calls */}

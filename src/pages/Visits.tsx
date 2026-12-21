@@ -77,6 +77,8 @@ function normalizeCanonicalRoleKey(raw?: string | null): string {
   if (k === "nsm") return "national_sales_manager";
   if (k === "rsm") return "regional_sales_manager";
   if (k === "se" || k === "tm" || k === "trade_manager") return "sales_executive";
+  if (k === "tmm" || k === "trade_marketing_manager") return "trade_marketing_manager";
+  if (k === "fin" || k === "accountant" || k === "finance_accounts_manager") return "finance_accounts_manager";
   if (k === "ba") return "brand_ambassador";
   const byId = SYSTEM_ROLES.find((r) => r.id.toLowerCase() === k);
   if (byId) return byId.key;

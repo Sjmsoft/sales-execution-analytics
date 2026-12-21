@@ -22,6 +22,7 @@ import {
   getEffectiveRoleKey,
   isExecutiveRole,
   isFieldBaOrVsrRole,
+  isTradeMarketingManagerRole,
 } from "../services/dataScopeService";
 import "./WelcomeLandingPage.css";
 import BrandLogo3D from "../components/brand/BrandLogo3D";
@@ -34,7 +35,9 @@ export default function WelcomeLandingPage() {
   const roleKey = getEffectiveRoleKey(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
   const isExecutive = isExecutiveRole(staff, role);
+  const isTMM = isTradeMarketingManagerRole(staff, role);
   const isAttendanceExcluded =
+    isTMM ||
     roleKey === "regional_sales_manager" ||
     roleKey === "rsm" ||
     roleKey === "sales_executive" ||

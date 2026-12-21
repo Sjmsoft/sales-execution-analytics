@@ -14,6 +14,8 @@ import {
   Heart,
   Crown,
   Briefcase,
+  Camera,
+  Landmark,
   User,
   Wine,
 } from "lucide-react";
@@ -32,6 +34,8 @@ const ROLE_ICONS: Record<string, any> = {
   administrator: ShieldCheck,
   hr: Heart,
   national_sales_manager: Crown,
+  trade_marketing_manager: Camera,
+  finance_accounts_manager: Landmark,
   sales_executive: Briefcase,
   regional_sales_manager: UsersIcon,
   brand_ambassador: User,

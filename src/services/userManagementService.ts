@@ -31,6 +31,8 @@ const ROLE_TO_LEGACY_NUM: Record<RoleKey, number> = {
   sales_executive: 5,
   brand_ambassador: 6,
   vsr: 7,
+  trade_marketing_manager: 8,
+  finance_accounts_manager: 9,
 };
 
 function isMissingColumnError(err: any): boolean {
@@ -104,6 +106,8 @@ export type RoleKey =
   | "administrator"
   | "hr"
   | "national_sales_manager"
+  | "trade_marketing_manager"
+  | "finance_accounts_manager"
   | "regional_sales_manager"
   | "sales_executive"
   | "brand_ambassador"
@@ -166,7 +170,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     badgeText: "#991b1b",
     permissions: ["full_access", "manage_users", "manage_roles", "view_all_data", "system_settings"],
     allowed_pages: ["dashboard", "sales", "outlets", "targets", "visits", "reports", "settings", "users", "roles"],
-    allowed_reporting_roles: ["Human Resources", "National Sales Manager", "Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
+    allowed_reporting_roles: ["Human Resources", "National Sales Manager", "Finance & Accounts Manager", "Trade Marketing Manager", "Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
   },
   {
     id: "a0000000-0000-4000-8000-000000000002",
@@ -185,7 +189,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     badgeText: "#047857",
     permissions: ["view_all_activities", "view_all_staff", "view_attendance", "view_reports", "audit_logs"],
     allowed_pages: ["dashboard", "sales", "visits", "reports", "users"],
-    allowed_reporting_roles: ["National Sales Manager", "Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
+    allowed_reporting_roles: ["National Sales Manager", "Trade Marketing Manager", "Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
   },
   {
     id: "a0000000-0000-4000-8000-000000000003",
@@ -204,7 +208,45 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     badgeText: "#065f46",
     permissions: ["view_national_sales", "assign_targets", "manage_regions", "view_all_activities", "view_reports"],
     allowed_pages: ["dashboard", "sales", "outlets", "targets", "visits", "reports"],
-    allowed_reporting_roles: ["Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
+    allowed_reporting_roles: ["Trade Marketing Manager", "Regional Sales Manager", "Trade Manager", "Brand Ambassador", "Van Sales Rep"],
+  },
+  {
+    id: "a0000000-0000-4000-8000-000000000008",
+    key: "trade_marketing_manager",
+    name: "Trade Marketing Manager",
+    shortName: "TMM",
+    hierarchy_level: 2,
+    can_manage_staff: false,
+    can_assign_targets: false,
+    can_view_all_sales: true,
+    is_system_default: true,
+    is_active: true,
+    description: "Accesses all outlets and regions, checks into outlets, captures photos with comments, shares to WhatsApp, and monitors all BAs.",
+    color: "#7c3aed",
+    badgeBg: "#ede9fe",
+    badgeText: "#5b21b6",
+    permissions: ["view_all_outlets", "view_all_regions", "check_in_outlet", "outlet_photos", "whatsapp_share", "monitor_bas", "view_reports"],
+    allowed_pages: ["dashboard", "outlets", "visits", "sales", "reports"],
+    allowed_reporting_roles: ["Brand Ambassador"],
+  },
+  {
+    id: "a0000000-0000-4000-8000-000000000009",
+    key: "finance_accounts_manager",
+    name: "Finance & Accounts Manager",
+    shortName: "FIN",
+    hierarchy_level: 2,
+    can_manage_staff: false,
+    can_assign_targets: false,
+    can_view_all_sales: true,
+    is_system_default: true,
+    is_active: true,
+    description: "Invoicing, credit notes, purchase orders, inventory tracking, bank reconciliation, and P&L, Balance Sheet & Cash Flow reporting.",
+    color: "#0369a1",
+    badgeBg: "#e0f2fe",
+    badgeText: "#075985",
+    permissions: ["invoicing", "credit_notes", "purchase_orders", "inventory_tracking", "bank_reconciliation", "financial_reports", "view_all_sales"],
+    allowed_pages: ["dashboard", "sales", "outlets", "reports"],
+    allowed_reporting_roles: [],
   },
   {
     id: "a0000000-0000-4000-8000-000000000004",
@@ -404,6 +446,34 @@ export function validateUserHierarchy(
     };
   }
 
+  // 3b. Trade Marketing Manager (TMM) rules
+  if (user.role_key === "trade_marketing_manager") {
+    if (user.reports_to_id) {
+      const manager = allUsers.find((u) => u.id === user.reports_to_id);
+      if (manager && manager.role_key !== "administrator" && manager.role_key !== "national_sales_manager") {
+        issues.push("Trade Marketing Manager (TMM) should report to the National Sales Manager (NSM) or an Administrator.");
+      }
+    }
+    return {
+      isOrphaned: issues.length > 0,
+      issues,
+    };
+  }
+
+  // 3c. Finance & Accounts Manager (FIN) rules
+  if (user.role_key === "finance_accounts_manager") {
+    if (user.reports_to_id) {
+      const manager = allUsers.find((u) => u.id === user.reports_to_id);
+      if (manager && manager.role_key !== "administrator") {
+        issues.push("Finance & Accounts Manager (FIN) should report to an Administrator.");
+      }
+    }
+    return {
+      isOrphaned: issues.length > 0,
+      issues,
+    };
+  }
+
   // 4. RSM rules
   if (user.role_key === "regional_sales_manager") {
     if (!user.region || user.region === "National") {
@@ -521,6 +591,12 @@ export function getEligibleManagers(
     case "regional_sales_manager": {
       return eligible.filter((u) => u.role_key === "national_sales_manager" || u.role_key === "administrator");
     }
+    case "finance_accounts_manager": {
+      return eligible.filter((u) => u.role_key === "administrator");
+    }
+    case "trade_marketing_manager": {
+      return eligible.filter((u) => u.role_key === "national_sales_manager" || u.role_key === "administrator");
+    }
     case "national_sales_manager":
     case "hr": {
       return eligible.filter((u) => u.role_key === "administrator");
@@ -607,10 +683,14 @@ export async function loadUserAccounts(): Promise<UserAccount[]> {
     const isNationalRole =
       roleKey === "administrator" ||
       roleKey === "national_sales_manager" ||
+      roleKey === "trade_marketing_manager" ||
+      roleKey === "finance_accounts_manager" ||
       roleKey === "hr" ||
       roleKey.includes("admin") ||
       roleKey.includes("human_resource") ||
-      roleKey.includes("national_sales");
+      roleKey.includes("national_sales") ||
+      roleKey.includes("trade_marketing") ||
+      roleKey.includes("finance");
 
     const staffEmail = s.email || `${s.id}@penedge.com`;
     const { cleanTeam, passwordVerifier, mustChangeOnLogin, tempPasswordHint } =

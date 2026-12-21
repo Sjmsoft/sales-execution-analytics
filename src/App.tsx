@@ -11,8 +11,11 @@ import Login from "./pages/Login";
 import WelcomeLandingPage from "./pages/WelcomeLandingPage";
 
 import Dashboard from "./pages/Dashboard";
+import TmmDashboard from "./pages/TmmDashboard";
+import FinanceDashboard from "./pages/FinanceDashboard";
 import Sales from "./pages/Sales";
 import Outlets from "./pages/Outlets";
+import Inventory from "./pages/Inventory";
 import Visits from "./pages/Visits";
 import CheckIn from "./pages/CheckIn";
 import Targets from "./pages/Targets";
@@ -32,20 +35,77 @@ import {
 
 import AppLayout from "./components/layout/AppLayout";
 import ProtectedRoute from "./routes/ProtectedRoute";
-import { isExecutiveRole, isFieldBaOrVsrRole } from "./services/dataScopeService";
+import {
+  canAccessFinance,
+  canAccessInventory,
+  isAdminRole,
+  isExecutiveRole,
+  isFieldBaOrVsrRole,
+  isFinanceManagerRole,
+  isTradeMarketingManagerRole,
+} from "./services/dataScopeService";
 
-function ExecutiveRoute({ children }: { children: React.ReactNode }) {
+function HomeDashboardRoute() {
   const { staff, role, loading } = useAuth();
   if (loading) return null;
-  const isExecutive = isExecutiveRole(staff, role);
-
-  if (!isExecutive) {
-    if (isFieldBaOrVsrRole(staff, role)) {
-      return <Navigate to="/check-in" replace />;
-    }
-    return <Navigate to="/sales" replace />;
+  if (isFinanceManagerRole(staff, role)) {
+    return <FinanceDashboard />;
   }
-  return <>{children}</>;
+  if (isTradeMarketingManagerRole(staff, role)) {
+    return <TmmDashboard />;
+  }
+  if (isExecutiveRole(staff, role)) {
+    return <Dashboard />;
+  }
+  if (isFieldBaOrVsrRole(staff, role)) {
+    return <Navigate to="/check-in" replace />;
+  }
+  return <Navigate to="/sales" replace />;
+}
+
+function InventoryRoute({ children }: { children: React.ReactNode }) {
+  const { staff, role, loading } = useAuth();
+  if (loading) return null;
+  if (canAccessInventory(staff, role)) {
+    return <>{children}</>;
+  }
+  if (isTradeMarketingManagerRole(staff, role)) {
+    return <Navigate to="/tmm-dashboard" replace />;
+  }
+  if (isFieldBaOrVsrRole(staff, role)) {
+    return <Navigate to="/check-in" replace />;
+  }
+  return <Navigate to="/" replace />;
+}
+
+function FinanceRoute({ children }: { children: React.ReactNode }) {
+  const { staff, role, loading } = useAuth();
+  if (loading) return null;
+  if (canAccessFinance(staff, role)) {
+    return <>{children}</>;
+  }
+  if (isTradeMarketingManagerRole(staff, role)) {
+    return <Navigate to="/tmm-dashboard" replace />;
+  }
+  if (isFieldBaOrVsrRole(staff, role)) {
+    return <Navigate to="/check-in" replace />;
+  }
+  return <Navigate to="/" replace />;
+}
+
+function TmmRoute({ children }: { children: React.ReactNode }) {
+  const { staff, role, loading } = useAuth();
+  if (loading) return null;
+  if (isTradeMarketingManagerRole(staff, role) || isAdminRole(staff, role)) {
+    return <>{children}</>;
+  }
+  if (isExecutiveRole(staff, role)) {
+    return <Navigate to="/" replace />;
+  }
+  if (isFieldBaOrVsrRole(staff, role)) {
+    return <Navigate to="/check-in" replace />;
+  }
+  return <Navigate to="/sales" replace />;
 }
 
 
@@ -65,14 +125,18 @@ function ApplicationRoutes() {
   const { user, staff, role, isPasswordRecovery, mustChangePassword } = useAuth();
   const roleKey = (role?.key || staff?.user_roles?.key || staff?.assigned_role || "").toLowerCase();
   const isBA = roleKey === "brand_ambassador" || roleKey === "ba" || roleKey === "vsr";
+  const isTMM = isTradeMarketingManagerRole(staff, role);
+  const isFIN = isFinanceManagerRole(staff, role);
   const isExecutive =
-    roleKey === "administrator" ||
-    roleKey === "admin" ||
-    roleKey === "national_sales_manager" ||
-    roleKey === "nsm" ||
-    roleKey === "hr" ||
-    role?.hierarchy_level === 1 ||
-    (role?.hierarchy_level === 2 && role?.can_view_all_sales === true);
+    !isTMM &&
+    !isFIN &&
+    (roleKey === "administrator" ||
+      roleKey === "admin" ||
+      roleKey === "national_sales_manager" ||
+      roleKey === "nsm" ||
+      roleKey === "hr" ||
+      role?.hierarchy_level === 1 ||
+      (role?.hierarchy_level === 2 && role?.can_view_all_sales === true));
 
   return (
     <Routes>
@@ -120,13 +184,29 @@ function ApplicationRoutes() {
             <ProtectedRoute>
             <AppLayout>
               <Routes>
-                {/* Executive Command Center: Admin, NSM, and HR only */}
+                {/* Home Dashboard: Executive Command Center (Admin/NSM/HR) or TMM Dashboard (TMM) */}
                 <Route
                   path="/"
+                  element={<HomeDashboardRoute />}
+                />
+
+                {/* Finance & Accounts Hub (FIN & Admin only) */}
+                <Route
+                  path="/finance"
                   element={
-                    <ExecutiveRoute>
-                      <Dashboard />
-                    </ExecutiveRoute>
+                    <FinanceRoute>
+                      <FinanceDashboard />
+                    </FinanceRoute>
+                  }
+                />
+
+                {/* Trade Marketing Manager Dashboard (TMM & Admin only) */}
+                <Route
+                  path="/tmm-dashboard"
+                  element={
+                    <TmmRoute>
+                      <TmmDashboard />
+                    </TmmRoute>
                   }
                 />
 
@@ -190,6 +270,16 @@ function ApplicationRoutes() {
                     <BaRestrictedRoute>
                       <Outlets />
                     </BaRestrictedRoute>
+                  }
+                />
+
+                {/* Warehouse & Inventory Control: Admin & NSM only */}
+                <Route
+                  path="/inventory"
+                  element={
+                    <InventoryRoute>
+                      <Inventory />
+                    </InventoryRoute>
                   }
                 />
 
@@ -282,7 +372,7 @@ function ApplicationRoutes() {
                   path="*"
                   element={
                     <Navigate
-                      to={isBA ? "/check-in" : isExecutive ? "/" : "/sales"}
+                      to={isBA ? "/check-in" : isExecutive || isTMM || isFIN ? "/" : "/sales"}
                       replace
                     />
                   }

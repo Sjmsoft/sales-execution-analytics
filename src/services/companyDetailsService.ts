@@ -7,6 +7,8 @@ export interface CompanyDetails {
   phone: string;
   website?: string;
   rcNumber?: string;
+  whatsappGroupName?: string;
+  whatsappGroupUrl?: string;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -18,6 +20,8 @@ export const DEFAULT_COMPANY_DETAILS: CompanyDetails = {
   phone: "234-707-1739697",
   website: "",
   rcNumber: "",
+  whatsappGroupName: "PenEdge Trade Marketing Group",
+  whatsappGroupUrl: "",
 };
 
 const STORAGE_KEY_COMPANY_DETAILS = "penedge_company_details_v1";
@@ -55,6 +59,8 @@ export function getCachedCompanyDetails(): CompanyDetails {
           phone: (parsed.phone || DEFAULT_COMPANY_DETAILS.phone).trim(),
           website: (parsed.website || "").trim(),
           rcNumber: (parsed.rcNumber || "").trim(),
+          whatsappGroupName: (parsed.whatsappGroupName || DEFAULT_COMPANY_DETAILS.whatsappGroupName || "").trim(),
+          whatsappGroupUrl: (parsed.whatsappGroupUrl || "").trim(),
           updatedAt: parsed.updatedAt,
           updatedBy: parsed.updatedBy,
         };
@@ -80,7 +86,7 @@ export async function loadCompanyDetails(): Promise<CompanyDetails> {
   const fallback = getCachedCompanyDetails();
   try {
     const { data, error } = await (supabase.from("company_settings") as any)
-      .select("company_name, address, email, phone, website, rc_number, updated_at, updated_by")
+      .select("company_name, address, email, phone, website, rc_number, whatsapp_group_name, whatsapp_group_url, updated_at, updated_by")
       .eq("id", "default")
       .maybeSingle();
 
@@ -92,12 +98,39 @@ export async function loadCompanyDetails(): Promise<CompanyDetails> {
         phone: (data.phone || DEFAULT_COMPANY_DETAILS.phone).trim(),
         website: (data.website || "").trim(),
         rcNumber: (data.rc_number || "").trim(),
+        whatsappGroupName: (data.whatsapp_group_name || fallback.whatsappGroupName || DEFAULT_COMPANY_DETAILS.whatsappGroupName || "").trim(),
+        whatsappGroupUrl: (data.whatsapp_group_url || fallback.whatsappGroupUrl || "").trim(),
         updatedAt: data.updated_at || undefined,
         updatedBy: data.updated_by || undefined,
       };
       cacheCompanyDetails(merged);
       notifyListeners(merged);
       return merged;
+    }
+
+    // Fallback query if WhatsApp columns are not yet migrated
+    if (error) {
+      const { data: baseData, error: baseError } = await (supabase.from("company_settings") as any)
+        .select("company_name, address, email, phone, website, rc_number, updated_at, updated_by")
+        .eq("id", "default")
+        .maybeSingle();
+      if (!baseError && baseData) {
+        const merged: CompanyDetails = {
+          companyName: (baseData.company_name || DEFAULT_COMPANY_DETAILS.companyName).trim(),
+          address: (baseData.address || DEFAULT_COMPANY_DETAILS.address).trim(),
+          email: (baseData.email || DEFAULT_COMPANY_DETAILS.email).trim(),
+          phone: (baseData.phone || DEFAULT_COMPANY_DETAILS.phone).trim(),
+          website: (baseData.website || "").trim(),
+          rcNumber: (baseData.rc_number || "").trim(),
+          whatsappGroupName: fallback.whatsappGroupName || DEFAULT_COMPANY_DETAILS.whatsappGroupName || "",
+          whatsappGroupUrl: fallback.whatsappGroupUrl || "",
+          updatedAt: baseData.updated_at || undefined,
+          updatedBy: baseData.updated_by || undefined,
+        };
+        cacheCompanyDetails(merged);
+        notifyListeners(merged);
+        return merged;
+      }
     }
   } catch {
     // offline or table not yet created — fall back cleanly
@@ -116,6 +149,8 @@ export async function saveCompanyDetails(
     phone: (input.phone || "").trim() || DEFAULT_COMPANY_DETAILS.phone,
     website: (input.website || "").trim(),
     rcNumber: (input.rcNumber || "").trim(),
+    whatsappGroupName: (input.whatsappGroupName || "").trim() || DEFAULT_COMPANY_DETAILS.whatsappGroupName,
+    whatsappGroupUrl: (input.whatsappGroupUrl || "").trim(),
     updatedAt: new Date().toISOString(),
     updatedBy: updatedBy || "Administrator",
   };
@@ -133,11 +168,38 @@ export async function saveCompanyDetails(
         phone: clean.phone,
         website: clean.website || null,
         rc_number: clean.rcNumber || null,
+        whatsapp_group_name: clean.whatsappGroupName || null,
+        whatsapp_group_url: clean.whatsappGroupUrl || null,
         updated_at: clean.updatedAt,
         updated_by: clean.updatedBy,
       },
       { onConflict: "id" }
     );
+
+    if (error && /whatsapp_group/i.test(error.message || "")) {
+      // Retry without WhatsApp columns if migration not yet applied
+      const { error: baseErr } = await (supabase.from("company_settings") as any).upsert(
+        {
+          id: "default",
+          company_name: clean.companyName,
+          address: clean.address,
+          email: clean.email,
+          phone: clean.phone,
+          website: clean.website || null,
+          rc_number: clean.rcNumber || null,
+          updated_at: clean.updatedAt,
+          updated_by: clean.updatedBy,
+        },
+        { onConflict: "id" }
+      );
+      if (!baseErr) {
+        return {
+          savedRemotely: true,
+          details: clean,
+          warning: "Saved WhatsApp group locally. Run the TMM migration in Supabase to sync the WhatsApp link across all devices.",
+        };
+      }
+    }
 
     if (error) {
       return {

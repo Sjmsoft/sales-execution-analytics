@@ -1,0 +1,1475 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  ArrowRight,
+  Boxes,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Download,
+  Landmark,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { getSales, type Sale } from "../services/salesService";
+import { getDrinkTypes, getOutlets, type DrinkType, type Outlet } from "../services/referenceService";
+import {
+  formatCasesAndBottles,
+  loadInventorySnapshot,
+  toBaseBottles,
+  type InventoryStockRecord,
+  type StockMovement,
+  type Warehouse,
+} from "../services/inventoryService";
+import {
+  NIGERIA_VAT_RATE,
+  applyCreditNoteToInvoice,
+  computeArAging,
+  computeFinancialStatements,
+  createBankAccount,
+  createCreditNote,
+  createPurchaseOrder,
+  loadFinanceSnapshot,
+  receivePurchaseOrderIntoWarehouse,
+  recordBankTransaction,
+  toggleTransactionReconciled,
+  updateBankStatementBalance,
+  updateCreditNoteStatus,
+  updatePurchaseOrderStatus,
+  type BankAccount,
+  type BankTransaction,
+  type BankTxnType,
+  type CreditNote,
+  type CreditNoteStatus,
+  type PurchaseOrder,
+  type PurchaseOrderStatus,
+} from "../services/financeService";
+import { Skeleton } from "../components/ui/Skeleton";
+import { FinanceUserGuideTab } from "./finance/FinanceUserGuideTab";
+
+type FinTab =
+  | "overview"
+  | "invoicing"
+  | "credit_notes"
+  | "purchase_orders"
+  | "inventory"
+  | "banking"
+  | "reports"
+  | "guide";
+
+type ReportType = "pnl" | "balance_sheet" | "cash_flow";
+
+function fmtN(v: number): string {
+  return `₦${Number(v || 0).toLocaleString("en-NG", { maximumFractionDigits: 0 })}`;
+}
+
+function downloadCsv(filename: string, header: string[], rows: string[][]) {
+  const csv = [header, ...rows]
+    .map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(","))
+    .join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+const VALID_FIN_TABS: FinTab[] = [
+  "overview",
+  "invoicing",
+  "credit_notes",
+  "purchase_orders",
+  "inventory",
+  "banking",
+  "reports",
+  "guide",
+];
+
+export default function FinanceDashboard() {
+  const { staff } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const actor = useMemo(
+    () => ({ id: staff?.id || null, name: staff?.name || "Finance Manager" }),
+    [staff?.id, staff?.name]
+  );
+
+  const tabParam = searchParams.get("tab") as FinTab | null;
+  const tab: FinTab = tabParam && VALID_FIN_TABS.includes(tabParam) ? tabParam : "overview";
+  const setTab = useCallback(
+    (next: FinTab) => {
+      if (next === "overview") {
+        setSearchParams({}, { replace: true });
+      } else {
+        setSearchParams({ tab: next }, { replace: true });
+      }
+    },
+    [setSearchParams]
+  );
+  const [reportType, setReportType] = useState<ReportType>("pnl");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [outlets, setOutlets] = useState<Outlet[]>([]);
+  const [drinks, setDrinks] = useState<DrinkType[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [stock, setStock] = useState<InventoryStockRecord[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [creditNotes, setCreditNotes] = useState<CreditNote[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
+  const [bankTransactions, setBankTransactions] = useState<BankTransaction[]>([]);
+
+  // Filters
+  const [invSearch, setInvSearch] = useState("");
+  const [invStatus, setInvStatus] = useState<"ALL" | "paid" | "partial" | "unpaid">("ALL");
+  const [invPage, setInvPage] = useState(1);
+  const [invPageSize, setInvPageSize] = useState(15);
+  const [cnPage, setCnPage] = useState(1);
+  const [poPage, setPoPage] = useState(1);
+  const [finInvPage, setFinInvPage] = useState(1);
+  const [bankPage, setBankPage] = useState(1);
+  const FIN_TABLE_PAGE_SIZE = 15;
+  const [repFrom, setRepFrom] = useState("");
+  const [repTo, setRepTo] = useState("");
+  const [selectedBankId, setSelectedBankId] = useState<string>("ALL");
+
+  // Credit Note form
+  const [cnOutletId, setCnOutletId] = useState("");
+  const [cnRef, setCnRef] = useState("");
+  const [cnAmount, setCnAmount] = useState("");
+  const [cnApplyVat, setCnApplyVat] = useState(false);
+  const [cnReason, setCnReason] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  // PO form
+  const [poSupplier, setPoSupplier] = useState("");
+  const [poWhId, setPoWhId] = useState("");
+  const [poProductId, setPoProductId] = useState("");
+  const [poQty, setPoQty] = useState("");
+  const [poUnit, setPoUnit] = useState<"cases" | "bottles">("cases");
+  const [poUnitCost, setPoUnitCost] = useState("");
+  const [poApplyVat, setPoApplyVat] = useState(false);
+  const [poExpectedDate, setPoExpectedDate] = useState("");
+  const [poNotes, setPoNotes] = useState("");
+
+  // Statement Closing Balance editor
+  const [stmtBalanceInput, setStmtBalanceInput] = useState("");
+  const [stmtDateInput, setStmtDateInput] = useState("");
+
+  // Bank Account form
+  const [baBankName, setBaBankName] = useState("");
+  const [baAccName, setBaAccName] = useState("");
+  const [baAccNum, setBaAccNum] = useState("");
+  const [baOpenBal, setBaOpenBal] = useState("");
+
+  // Bank Transaction form
+  const [btAccId, setBtAccId] = useState("");
+  const [btDate, setBtDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [btType, setBtType] = useState<BankTxnType>("credit");
+  const [btCategory, setBtCategory] = useState("Sales Receipt");
+  const [btRef, setBtRef] = useState("");
+  const [btDesc, setBtDesc] = useState("");
+  const [btAmount, setBtAmount] = useState("");
+
+  const [toast, setToast] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
+  const notify = useCallback((type: "success" | "error" | "info", text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => setToast((p) => (p?.text === text ? null : p)), 4500);
+  }, []);
+
+  const loadAll = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const [salesRes, outletsRes, drinksRes, invRes, finRes] = await Promise.all([
+        getSales().catch(() => [] as Sale[]),
+        getOutlets().catch(() => [] as Outlet[]),
+        getDrinkTypes().catch(() => [] as DrinkType[]),
+        loadInventorySnapshot(),
+        loadFinanceSnapshot().catch((err) => {
+          notify("error", err?.message || "Failed to load finance tables.");
+          return { creditNotes: [], purchaseOrders: [], bankAccounts: [], bankTransactions: [] };
+        }),
+      ]);
+      setSales(salesRes);
+      setOutlets(outletsRes);
+      setDrinks(drinksRes);
+      setWarehouses(invRes.warehouses);
+      setStock(invRes.stock);
+      setMovements(invRes.movements);
+      setCreditNotes(finRes.creditNotes);
+      setPurchaseOrders(finRes.purchaseOrders);
+      setBankAccounts(finRes.bankAccounts);
+      setBankTransactions(finRes.bankTransactions);
+
+      if (invRes.warehouses[0]) setPoWhId((p) => p || invRes.warehouses[0].id);
+      if (drinksRes[0]) setPoProductId((p) => p || drinksRes[0].id);
+      if (finRes.bankAccounts[0]) setBtAccId((p) => p || finRes.bankAccounts[0].id);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    void loadAll(false);
+  }, [loadAll]);
+
+  const drinkMap = useMemo(() => new Map(drinks.map((d) => [d.id, d])), [drinks]);
+  const whMap = useMemo(() => new Map(warehouses.map((w) => [w.id, w])), [warehouses]);
+  const bankMap = useMemo(() => new Map(bankAccounts.map((b) => [b.id, b])), [bankAccounts]);
+
+  const statements = useMemo(
+    () =>
+      computeFinancialStatements({
+        sales,
+        creditNotes,
+        purchaseOrders,
+        stock,
+        movements,
+        bankAccounts,
+        bankTransactions,
+        drinks,
+        dateFrom: repFrom || undefined,
+        dateTo: repTo || undefined,
+      }),
+    [sales, creditNotes, purchaseOrders, stock, movements, bankAccounts, bankTransactions, drinks, repFrom, repTo]
+  );
+
+  const filteredInvoices = useMemo(() => {
+    const q = invSearch.trim().toLowerCase();
+    return sales.filter((s) => {
+      const status = s.payment_status;
+      if (invStatus === "paid" && status !== 2) return false;
+      if (invStatus === "partial" && status !== 1) return false;
+      if (invStatus === "unpaid" && status !== 0 && status !== null) return false;
+      if (!q) return true;
+      return (
+        (s.reference || "").toLowerCase().includes(q) ||
+        (s.outlet || "").toLowerCase().includes(q) ||
+        (s.drink_type || "").toLowerCase().includes(q) ||
+        (s.staff || "").toLowerCase().includes(q)
+      );
+    });
+  }, [sales, invSearch, invStatus]);
+
+  useEffect(() => {
+    setInvPage(1);
+  }, [invSearch, invStatus, invPageSize]);
+
+  const totalInvPages = Math.max(1, Math.ceil(filteredInvoices.length / invPageSize));
+  const safeInvPage = Math.min(invPage, totalInvPages);
+  const invStartIdx = (safeInvPage - 1) * invPageSize;
+  const paginatedInvoices = useMemo(
+    () => filteredInvoices.slice(invStartIdx, invStartIdx + invPageSize),
+    [filteredInvoices, invStartIdx, invPageSize]
+  );
+
+  const visibleInvPages = useMemo(() => {
+    const pages: (number | "ellipsis")[] = [];
+    if (totalInvPages <= 7) {
+      for (let i = 1; i <= totalInvPages; i++) pages.push(i);
+      return pages;
+    }
+    pages.push(1);
+    if (safeInvPage > 3) pages.push("ellipsis");
+    const start = Math.max(2, safeInvPage - 1);
+    const end = Math.min(totalInvPages - 1, safeInvPage + 1);
+    for (let i = start; i <= end; i++) pages.push(i);
+    if (safeInvPage < totalInvPages - 2) pages.push("ellipsis");
+    pages.push(totalInvPages);
+    return pages;
+  }, [totalInvPages, safeInvPage]);
+
+  const filteredBankTxns = useMemo(() => {
+    if (selectedBankId === "ALL") return bankTransactions;
+    return bankTransactions.filter((t) => t.bankAccountId === selectedBankId);
+  }, [bankTransactions, selectedBankId]);
+
+  const reconciledBalance = useMemo(() => {
+    const open = bankAccounts
+      .filter((a) => selectedBankId === "ALL" || a.id === selectedBankId)
+      .reduce((s, a) => s + a.openingBalance, 0);
+    const recNet = filteredBankTxns
+      .filter((t) => t.reconciled)
+      .reduce((s, t) => s + (t.txnType === "credit" ? t.amount : -t.amount), 0);
+    return open + recNet;
+  }, [bankAccounts, filteredBankTxns, selectedBankId]);
+
+  useEffect(() => {
+    setBankPage(1);
+  }, [selectedBankId]);
+
+  const paginatedCreditNotes = useMemo(
+    () => creditNotes.slice((Math.min(cnPage, Math.max(1, Math.ceil(creditNotes.length / FIN_TABLE_PAGE_SIZE))) - 1) * FIN_TABLE_PAGE_SIZE, Math.min(cnPage, Math.max(1, Math.ceil(creditNotes.length / FIN_TABLE_PAGE_SIZE))) * FIN_TABLE_PAGE_SIZE),
+    [creditNotes, cnPage]
+  );
+
+  const paginatedPOs = useMemo(
+    () => purchaseOrders.slice((Math.min(poPage, Math.max(1, Math.ceil(purchaseOrders.length / FIN_TABLE_PAGE_SIZE))) - 1) * FIN_TABLE_PAGE_SIZE, Math.min(poPage, Math.max(1, Math.ceil(purchaseOrders.length / FIN_TABLE_PAGE_SIZE))) * FIN_TABLE_PAGE_SIZE),
+    [purchaseOrders, poPage]
+  );
+
+  const paginatedStock = useMemo(
+    () => stock.slice((Math.min(finInvPage, Math.max(1, Math.ceil(stock.length / FIN_TABLE_PAGE_SIZE))) - 1) * FIN_TABLE_PAGE_SIZE, Math.min(finInvPage, Math.max(1, Math.ceil(stock.length / FIN_TABLE_PAGE_SIZE))) * FIN_TABLE_PAGE_SIZE),
+    [stock, finInvPage]
+  );
+
+  const paginatedBankTxns = useMemo(
+    () => filteredBankTxns.slice((Math.min(bankPage, Math.max(1, Math.ceil(filteredBankTxns.length / FIN_TABLE_PAGE_SIZE))) - 1) * FIN_TABLE_PAGE_SIZE, Math.min(bankPage, Math.max(1, Math.ceil(filteredBankTxns.length / FIN_TABLE_PAGE_SIZE))) * FIN_TABLE_PAGE_SIZE),
+    [filteredBankTxns, bankPage]
+  );
+
+  const arAging = useMemo(() => computeArAging(sales), [sales]);
+
+  const selectedBankAccount = useMemo(
+    () => (selectedBankId !== "ALL" ? bankAccounts.find((a) => a.id === selectedBankId) || null : null),
+    [bankAccounts, selectedBankId]
+  );
+
+  useEffect(() => {
+    if (selectedBankAccount) {
+      setStmtBalanceInput(
+        selectedBankAccount.statementBalance !== null ? String(selectedBankAccount.statementBalance) : ""
+      );
+      setStmtDateInput(selectedBankAccount.statementDate || "");
+    } else {
+      setStmtBalanceInput("");
+      setStmtDateInput("");
+    }
+  }, [selectedBankAccount]);
+
+  const bookBalance = useMemo(() => {
+    return bankAccounts
+      .filter((a) => selectedBankId === "ALL" || a.id === selectedBankId)
+      .reduce((s, a) => s + a.currentBalance, 0);
+  }, [bankAccounts, selectedBankId]);
+
+  // Handlers
+  async function handleCreateCN(e: React.FormEvent) {
+    e.preventDefault();
+    const outlet = outlets.find((o) => o.id === cnOutletId);
+    if (!outlet) return notify("error", "Please select an outlet.");
+    setSubmitting(true);
+    try {
+      await createCreditNote({
+        outletId: outlet.id,
+        outletName: outlet.name,
+        saleReference: cnRef,
+        amount: Number(cnAmount),
+        applyVat: cnApplyVat,
+        reason: cnReason,
+        actor,
+      });
+      notify("success", "Credit note created.");
+      setCnOutletId(""); setCnRef(""); setCnAmount(""); setCnApplyVat(false); setCnReason("");
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to create credit note.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCNStatus(cn: CreditNote, status: CreditNoteStatus) {
+    try {
+      if (status === "applied") {
+        const res = await applyCreditNoteToInvoice(cn);
+        notify("success", res.message);
+      } else if (status === "void") {
+        const reason = window.prompt("Enter reason for voiding this credit note:");
+        if (reason === null) return;
+        await updateCreditNoteStatus(cn.id, "void", reason.trim() || "Voided by Finance");
+        notify("info", `${cn.creditNoteNo} voided.`);
+      } else {
+        await updateCreditNoteStatus(cn.id, status);
+        notify("success", `Credit note marked as ${status}.`);
+      }
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to update credit note.");
+    }
+  }
+
+  async function handleCreatePO(e: React.FormEvent) {
+    e.preventDefault();
+    const prod = drinkMap.get(poProductId);
+    if (!prod) return notify("error", "Select a product.");
+    const qtyBottles = toBaseBottles(Number(poQty), poUnit, prod.bottles_per_case);
+    const rawCost = Number(poUnitCost || 0);
+    const unitCostBtl = poUnit === "cases" && rawCost > 0 ? rawCost / Math.max(1, prod.bottles_per_case) : rawCost;
+    setSubmitting(true);
+    try {
+      await createPurchaseOrder({
+        supplierName: poSupplier,
+        warehouseId: poWhId || null,
+        productId: prod.id,
+        productName: prod.name,
+        quantityBottles: qtyBottles,
+        bottlesPerCase: prod.bottles_per_case,
+        unitCost: unitCostBtl,
+        applyVat: poApplyVat,
+        expectedDate: poExpectedDate || undefined,
+        notes: poNotes,
+        actor,
+      });
+      notify("success", "Purchase Order created.");
+      setPoSupplier(""); setPoQty(""); setPoUnitCost(""); setPoApplyVat(false); setPoExpectedDate(""); setPoNotes("");
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to create purchase order.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleReceivePO(po: PurchaseOrder) {
+    setSubmitting(true);
+    try {
+      const { grnReference } = await receivePurchaseOrderIntoWarehouse({ po, actor });
+      notify("success", `PO ${po.poNumber} received into warehouse (${grnReference}).`);
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to receive PO into warehouse.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSaveStatementBalance(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedBankAccount) return;
+    try {
+      await updateBankStatementBalance({
+        bankAccountId: selectedBankAccount.id,
+        statementBalance: stmtBalanceInput !== "" ? Number(stmtBalanceInput) : null,
+        statementDate: stmtDateInput || null,
+      });
+      notify("success", `Saved statement balance for ${selectedBankAccount.bankName}.`);
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to save statement balance.");
+    }
+  }
+
+  async function handlePOStatus(id: string, status: PurchaseOrderStatus) {
+    try {
+      await updatePurchaseOrderStatus(id, status);
+      notify("success", `Purchase order marked as ${status}.`);
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to update PO.");
+    }
+  }
+
+  async function handleCreateBank(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await createBankAccount({
+        bankName: baBankName,
+        accountName: baAccName,
+        accountNumber: baAccNum,
+        openingBalance: Number(baOpenBal || 0),
+      });
+      notify("success", "Bank account added.");
+      setBaBankName(""); setBaAccName(""); setBaAccNum(""); setBaOpenBal("");
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to add bank account.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCreateTxn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!btAccId) return notify("error", "Add/select a bank account first.");
+    setSubmitting(true);
+    try {
+      await recordBankTransaction({
+        bankAccountId: btAccId,
+        txnDate: btDate,
+        txnType: btType,
+        category: btCategory,
+        referenceNo: btRef,
+        description: btDesc,
+        amount: Number(btAmount),
+      });
+      notify("success", "Bank transaction recorded.");
+      setBtRef(""); setBtDesc(""); setBtAmount("");
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to record transaction.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleToggleReconcile(t: BankTransaction) {
+    try {
+      await toggleTransactionReconciled({ id: t.id, reconciled: !t.reconciled, actorName: actor.name });
+      await loadAll(true);
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to update reconciliation.");
+    }
+  }
+
+  function exportReportCsv() {
+    if (reportType === "pnl") {
+      downloadCsv("profit-and-loss.csv", ["Line Item", "Amount (NGN)"], [
+        ["Gross Sales Revenue", String(Math.round(statements.grossRevenue))],
+        ["Less: Credit Notes", String(-Math.round(statements.creditNotesTotal))],
+        ["Net Revenue", String(Math.round(statements.netRevenue))],
+        ["Less: Cost of Goods Sold (COGS)", String(-Math.round(statements.cogs))],
+        ["Gross Profit", String(Math.round(statements.grossProfit))],
+        ["Gross Margin (%)", String(statements.grossMarginPct)],
+        ["Less: Inventory Damage Write-offs", String(-Math.round(statements.damageWriteOffs))],
+        ["Less: Operating Expenses (Bank Debits)", String(-Math.round(statements.operatingExpenses))],
+        ["Net Profit / (Loss)", String(Math.round(statements.netProfit))],
+        ["Net Margin (%)", String(statements.netMarginPct)],
+      ]);
+    } else if (reportType === "balance_sheet") {
+      downloadCsv("balance-sheet.csv", ["Category", "Line Item", "Amount (NGN)"], [
+        ["Assets", "Cash & Bank Balances", String(Math.round(statements.cashAndBankBalance))],
+        ["Assets", "Inventory Valuation (WAC)", String(Math.round(statements.inventoryValuationWac))],
+        ["Assets", "Accounts Receivable", String(Math.round(statements.accountsReceivable))],
+        ["Assets", "Total Assets", String(Math.round(statements.totalAssets))],
+        ["Liabilities", "Open Purchase Orders", String(Math.round(statements.openPurchaseOrdersLiability))],
+        ["Liabilities", "Unapplied Credit Notes", String(Math.round(statements.unappliedCreditNotesLiability))],
+        ["Liabilities", "Total Liabilities", String(Math.round(statements.totalLiabilities))],
+        ["Equity", "Net Assets / Equity", String(Math.round(statements.equityNetAssets))],
+      ]);
+    } else {
+      downloadCsv("cash-flow-statement.csv", ["Section", "Line Item", "Amount (NGN)"], [
+        ["Opening", "Opening Cash Balance", String(Math.round(statements.openingCash))],
+        ["Operating", "Cash Collected from Sales", String(Math.round(statements.cashCollectedSales))],
+        ["Operating", "Other Bank Credit Inflows", String(Math.round(statements.cashCreditInflows))],
+        ["Operating", "Operating Cash Outflows (Bank Debits)", String(-Math.round(statements.cashPaidOperating))],
+        ["Operating", "Net Operating Cash Flow", String(Math.round(statements.netOperatingCashFlow))],
+        ["Investing", "Inventory Purchases (GRN)", String(-Math.round(statements.cashPaidInventoryPurchases))],
+        ["Net", "Net Change in Cash", String(Math.round(statements.netCashChange))],
+        ["Closing", "Ending Cash Balance", String(Math.round(statements.endingCash))],
+      ]);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <Skeleton width="100%" height={110} borderRadius={16} />
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 14 }}>
+          {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} width="100%" height={100} borderRadius={14} />)}
+        </div>
+        <Skeleton width="100%" height={280} borderRadius={14} />
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18, paddingBottom: 36 }}>
+      {toast && (
+        <div
+          role="status"
+          style={{
+            position: "fixed", bottom: 24, right: 24, zIndex: 1100, maxWidth: 380, padding: "12px 16px",
+            borderRadius: 12, color: "#fff", fontSize: 13, fontWeight: 500, display: "flex", gap: 10, alignItems: "center",
+            background: toast.type === "success" ? "#065f46" : toast.type === "error" ? "#991b1b" : "#1e293b",
+            boxShadow: "0 12px 28px rgba(15,23,42,0.25)",
+          }}
+        >
+          <span>{toast.text}</span>
+          <button type="button" onClick={() => setToast(null)} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer" }}><X size={14} /></button>
+        </div>
+      )}
+
+      {/* Header */}
+      <div style={{ background: "linear-gradient(135deg, #0c4a6e 0%, #0369a1 60%, #065f46 100%)", borderRadius: 16, padding: "20px 24px", color: "#fff", display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 14 }}>
+        <div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(255,255,255,0.16)", padding: "3px 10px", borderRadius: 999, fontSize: 10.5, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", marginBottom: 6 }}>
+            <Landmark size={12} />
+            <span>Finance &amp; Accounts Manager (FIN)</span>
+          </div>
+          <h1 style={{ margin: 0, fontSize: "clamp(20px, 3vw, 25px)", fontWeight: 800, letterSpacing: "-0.02em" }}>
+            Finance &amp; Accounts Hub
+          </h1>
+          <p style={{ margin: "4px 0 0", fontSize: 13, color: "rgba(255,255,255,0.88)" }}>
+            Invoicing, Credit Notes, Purchase Orders, Inventory Tracking, Bank Reconciliation &amp; Financial Statements.
+          </p>
+        </div>
+        <button type="button" onClick={() => void loadAll(true)} disabled={refreshing} style={{ padding: 9, borderRadius: 9, border: "1px solid rgba(255,255,255,0.3)", background: "rgba(255,255,255,0.14)", color: "#fff", cursor: "pointer" }} title="Refresh">
+          <RefreshCw size={15} className={refreshing ? "animate-spin" : ""} />
+        </button>
+      </div>
+
+      {/* ── OVERVIEW ── */}
+      {tab === "overview" && (() => {
+        const collectionRate =
+          statements.grossRevenue > 0
+            ? Math.min(100, Math.round((statements.cashCollectedSales / statements.grossRevenue) * 1000) / 10)
+            : 0;
+        const maxPnl = Math.max(
+          1,
+          statements.netRevenue,
+          statements.cogs,
+          Math.abs(statements.grossProfit),
+          statements.operatingExpenses + statements.damageWriteOffs,
+          Math.abs(statements.netProfit)
+        );
+        const assetTotal = Math.max(1, statements.totalAssets);
+        const agingTotal = Math.max(1, arAging.totalReceivables);
+        const pnlBars = [
+          { label: "Net Revenue", val: statements.netRevenue, color: "#0284c7" },
+          { label: "COGS", val: statements.cogs, color: "#64748b" },
+          { label: "Gross Profit", val: statements.grossProfit, color: "#059669" },
+          { label: "OpEx & Damages", val: statements.operatingExpenses + statements.damageWriteOffs, color: "#d97706" },
+          { label: "Net Profit / (Loss)", val: statements.netProfit, color: statements.netProfit >= 0 ? "#065f46" : "#b91c1c" },
+        ];
+        const agingSegments = [
+          { label: "0–30d", val: arAging.bucket0to30, color: "#059669" },
+          { label: "31–60d", val: arAging.bucket31to60, color: "#eab308" },
+          { label: "61–90d", val: arAging.bucket61to90, color: "#f97316" },
+          { label: "90+d", val: arAging.bucketOver90, color: "#dc2626" },
+        ];
+        const assetSegments = [
+          { label: "Cash & Bank", val: statements.cashAndBankBalance, color: "#0284c7" },
+          { label: "Inventory (WAC)", val: statements.inventoryValuationWac, color: "#059669" },
+          { label: "Receivables (AR)", val: statements.accountsReceivable, color: "#7c3aed" },
+        ];
+
+        return (
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {/* KPI Row (8 Executive Finance KPIs) */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 14 }}>
+              <KpiCard label="Net Revenue" value={fmtN(statements.netRevenue)} sub={`Gross: ${fmtN(statements.grossRevenue)}`} />
+              <KpiCard label="Gross Profit" value={fmtN(statements.grossProfit)} sub={`Gross Margin: ${statements.grossMarginPct}%`} />
+              <KpiCard label="Net Profit / (Loss)" value={`${statements.netProfit >= 0 ? "+" : ""}${fmtN(statements.netProfit)}`} sub={`Net Margin: ${statements.netMarginPct}%`} />
+              <KpiCard label="Collection Rate" value={`${collectionRate}%`} sub={`Collected: ${fmtN(statements.cashCollectedSales)}`} />
+              <KpiCard label="Cash & Bank Balances" value={fmtN(statements.cashAndBankBalance)} sub={`${bankAccounts.length} active account(s)`} />
+              <KpiCard label="Accounts Receivable" value={fmtN(statements.accountsReceivable)} sub={`${arAging.overdueCount} overdue (>30d)`} />
+              <KpiCard label="Inventory Value (WAC)" value={fmtN(statements.inventoryValuationWac)} sub={`${warehouses.length} warehouses`} />
+              <KpiCard label="Open POs & Credit Notes" value={fmtN(statements.totalLiabilities)} sub={`${purchaseOrders.filter((p) => p.status === "draft" || p.status === "ordered").length} open POs • ${creditNotes.filter((c) => c.status !== "void").length} CNs`} />
+            </div>
+
+            {/* Simple Visual Charts Grid */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 14 }}>
+              {/* Chart 1: P&L Breakdown */}
+              <section style={cardStyle}>
+                <h3 style={{ margin: "0 0 4px", fontSize: 14.5, fontWeight: 800, color: "#0f172a" }}>Revenue, Costs &amp; Profit</h3>
+                <p style={{ margin: "0 0 14px", fontSize: 12, color: "#64748b" }}>Live P&amp;L comparison across revenue and outflows</p>
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  {pnlBars.map((b) => {
+                    const pct = Math.min(100, Math.round((Math.abs(b.val) / maxPnl) * 100));
+                    return (
+                      <div key={b.label}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                          <span style={{ color: "#334155", fontWeight: 600 }}>{b.label}</span>
+                          <span style={{ color: "#0f172a", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                            {b.val < 0 ? "-" : ""}{fmtN(Math.abs(b.val))}
+                          </span>
+                        </div>
+                        <div style={{ height: 9, background: "#f1f5f9", borderRadius: 999, overflow: "hidden" }}>
+                          <div style={{ width: `${pct}%`, height: "100%", background: b.color, borderRadius: 999, transition: "width 0.3s ease" }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Chart 2: AR Aging Stacked Bar */}
+              <section style={cardStyle}>
+                <h3 style={{ margin: "0 0 4px", fontSize: 14.5, fontWeight: 800, color: "#0f172a" }}>AR Aging Distribution</h3>
+                <p style={{ margin: "0 0 14px", fontSize: 12, color: "#64748b" }}>Receivables grouped by days outstanding</p>
+                {arAging.totalReceivables <= 0 ? (
+                  <div style={{ padding: "28px 12px", textAlign: "center", fontSize: 12.5, color: "#059669", fontWeight: 600, background: "#f0fdf4", borderRadius: 10 }}>
+                    All invoices are fully settled (₦0 overdue).
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: "flex", height: 18, borderRadius: 999, overflow: "hidden", background: "#f1f5f9", marginBottom: 14 }}>
+                      {agingSegments.map((seg) => {
+                        const pct = (seg.val / agingTotal) * 100;
+                        if (pct <= 0) return null;
+                        return <div key={seg.label} style={{ width: `${pct}%`, background: seg.color }} title={`${seg.label}: ${fmtN(seg.val)}`} />;
+                      })}
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      {agingSegments.map((seg) => (
+                        <div key={seg.label} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 7, color: "#334155", fontWeight: 600 }}>
+                            <span style={{ width: 9, height: 9, borderRadius: 3, background: seg.color }} />
+                            {seg.label}
+                          </span>
+                          <span style={{ fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                            {fmtN(seg.val)} <span style={{ color: "#94a3b8", fontWeight: 500 }}>({Math.round((seg.val / agingTotal) * 100)}%)</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </section>
+
+              {/* Chart 3: Asset Mix Stacked Bar */}
+              <section style={cardStyle}>
+                <h3 style={{ margin: "0 0 4px", fontSize: 14.5, fontWeight: 800, color: "#0f172a" }}>Asset Composition</h3>
+                <p style={{ margin: "0 0 14px", fontSize: 12, color: "#64748b" }}>Total Assets: <strong style={{ color: "#0f172a" }}>{fmtN(statements.totalAssets)}</strong></p>
+                {statements.totalAssets <= 0 ? (
+                  <div style={{ padding: "28px 12px", textAlign: "center", fontSize: 12.5, color: "#64748b", background: "#f8fafc", borderRadius: 10 }}>
+                    No asset balances recorded yet.
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: "flex", height: 18, borderRadius: 999, overflow: "hidden", background: "#f1f5f9", marginBottom: 14 }}>
+                      {assetSegments.map((seg) => {
+                        const pct = (Math.max(0, seg.val) / assetTotal) * 100;
+                        if (pct <= 0) return null;
+                        return <div key={seg.label} style={{ width: `${pct}%`, background: seg.color }} title={`${seg.label}: ${fmtN(seg.val)}`} />;
+                      })}
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      {assetSegments.map((seg) => (
+                        <div key={seg.label} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5 }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 7, color: "#334155", fontWeight: 600 }}>
+                            <span style={{ width: 9, height: 9, borderRadius: 3, background: seg.color }} />
+                            {seg.label}
+                          </span>
+                          <span style={{ fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                            {fmtN(seg.val)} <span style={{ color: "#94a3b8", fontWeight: 500 }}>({Math.round((Math.max(0, seg.val) / assetTotal) * 100)}%)</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </section>
+            </div>
+
+            {/* Quick Navigation Cards */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+              {[
+                { title: "Invoicing", desc: "Track paid, partial, and unpaid outlet invoices.", action: () => setTab("invoicing") },
+                { title: "Credit Note Processing", desc: "Issue, approve, apply, or void outlet credit notes.", action: () => setTab("credit_notes") },
+                { title: "Purchase Orders", desc: "Create supplier POs and receive into GRN.", action: () => setTab("purchase_orders") },
+                { title: "Bank Reconciliation", desc: "Match bank statements against book balances.", action: () => setTab("banking") },
+                { title: "Financial Statements", desc: "Generate P&L, Balance Sheet, and Cash Flow.", action: () => setTab("reports") },
+              ].map((c) => (
+                <div key={c.title} style={{ ...cardStyle, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <h3 style={{ margin: 0, fontSize: 14, fontWeight: 800, color: "#0f172a" }}>{c.title}</h3>
+                  <p style={{ margin: 0, fontSize: 12, color: "#64748b", flex: 1 }}>{c.desc}</p>
+                  <button type="button" onClick={c.action} style={{ alignSelf: "flex-start", background: "none", border: "none", padding: 0, color: "#0284c7", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    Open <ArrowRight size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ── INVOICING ── */}
+      {tab === "invoicing" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* AR Aging Schedule */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 12 }}>
+            <KpiCard label="Current (0–30d)" value={fmtN(arAging.bucket0to30)} sub="Within payment terms" />
+            <KpiCard label="31–60 Days" value={fmtN(arAging.bucket31to60)} sub="Follow up recommended" />
+            <KpiCard label="61–90 Days" value={fmtN(arAging.bucket61to90)} sub="Escalation needed" />
+            <KpiCard label="90+ Days Overdue" value={fmtN(arAging.bucketOver90)} sub={`${arAging.overdueCount} overdue invoice(s)`} />
+          </div>
+
+          <section style={cardStyle}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+            <div>
+              <h2 style={sectionTitle}>Sales Invoices &amp; Receivables</h2>
+              <p style={sectionSub}>View all outlet invoices and AR aging status across all regions.</p>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadCsv(
+                    "ar-invoices.csv",
+                    ["Reference", "Date", "Outlet", "Product", "Total", "Paid", "Balance", "Status"],
+                    filteredInvoices.map((s) => [
+                      s.reference || s.id.slice(0, 8),
+                      (s.sale_date || s.created_at || "").slice(0, 10),
+                      s.outlet || "",
+                      s.drink_type || "",
+                      String(s.total_amount || 0),
+                      String(s.amount_paid || 0),
+                      String(s.balance || 0),
+                      s.payment_status === 2 ? "Paid" : s.payment_status === 1 ? "Partial" : "Unpaid",
+                    ])
+                  )
+                }
+                style={secondaryBtn}
+              >
+                <Download size={13} /> Export CSV
+              </button>
+              <Link to="/sales" style={{ ...primaryBtn, textDecoration: "none" }}>
+                <ClipboardList size={14} /> Open Full Sales / Invoice Hub
+              </Link>
+            </div>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+            <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 320 }}>
+              <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }} />
+              <input value={invSearch} onChange={(e) => setInvSearch(e.target.value)} placeholder="Search ref, outlet, product, rep..." style={{ ...inputStyle, paddingLeft: 32 }} />
+            </div>
+            <select value={invStatus} onChange={(e) => setInvStatus(e.target.value as any)} style={{ ...inputStyle, width: "auto" }}>
+              <option value="ALL">All Statuses</option>
+              <option value="paid">Paid</option>
+              <option value="partial">Partially Paid</option>
+              <option value="unpaid">Unpaid / Credit</option>
+            </select>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#64748b", fontSize: 11, textTransform: "uppercase" }}>
+                  <th style={thStyle}>Reference</th>
+                  <th style={thStyle}>Date</th>
+                  <th style={thStyle}>Outlet</th>
+                  <th style={thStyle}>Product</th>
+                  <th style={thStyle}>Total</th>
+                  <th style={thStyle}>Paid</th>
+                  <th style={thStyle}>Balance</th>
+                  <th style={thStyle}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paginatedInvoices.map((s) => {
+                  const lbl = s.payment_status === 2 ? "Paid" : s.payment_status === 1 ? "Partial" : "Unpaid";
+                  const bg = s.payment_status === 2 ? "#dcfce7" : s.payment_status === 1 ? "#fef9c3" : "#fee2e2";
+                  const fg = s.payment_status === 2 ? "#166534" : s.payment_status === 1 ? "#854d0e" : "#991b1b";
+                  return (
+                    <tr key={s.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>{s.reference || s.id.slice(0, 8)}</td>
+                      <td style={tdStyle}>{(s.sale_date || s.created_at || "").slice(0, 10)}</td>
+                      <td style={tdStyle}>{s.outlet || "—"}</td>
+                      <td style={tdStyle}>{s.drink_type || "—"}</td>
+                      <td style={tdStyle}>{fmtN(Number(s.total_amount || 0))}</td>
+                      <td style={{ ...tdStyle, color: "#065f46" }}>{fmtN(Number(s.amount_paid || 0))}</td>
+                      <td style={{ ...tdStyle, color: Number(s.balance || 0) > 0 ? "#b91c1c" : "#64748b", fontWeight: 600 }}>{fmtN(Number(s.balance || 0))}</td>
+                      <td style={tdStyle}><span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: bg, color: fg }}>{lbl}</span></td>
+                    </tr>
+                  );
+                })}
+                {filteredInvoices.length === 0 && (
+                  <tr><td colSpan={8} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No invoices match your filter.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {filteredInvoices.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                paddingTop: 14,
+                marginTop: 6,
+                borderTop: "1px solid #f1f5f9",
+                fontSize: 12.5,
+                color: "#64748b",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <span>
+                  Showing <strong style={{ color: "#0f172a" }}>{invStartIdx + 1}</strong>–
+                  <strong style={{ color: "#0f172a" }}>
+                    {Math.min(invStartIdx + invPageSize, filteredInvoices.length)}
+                  </strong>{" "}
+                  of <strong style={{ color: "#0f172a" }}>{filteredInvoices.length}</strong> invoices
+                </span>
+                <select
+                  value={invPageSize}
+                  onChange={(e) => setInvPageSize(Number(e.target.value))}
+                  aria-label="Invoices per page"
+                  style={{ ...inputStyle, width: "auto", padding: "4px 8px", fontSize: 12 }}
+                >
+                  <option value={15}>15 / page</option>
+                  <option value={30}>30 / page</option>
+                  <option value={60}>60 / page</option>
+                </select>
+              </div>
+
+              {totalInvPages > 1 && (
+                <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    disabled={safeInvPage <= 1}
+                    onClick={() => setInvPage((p) => Math.max(1, p - 1))}
+                    style={{ ...secondaryBtn, opacity: safeInvPage <= 1 ? 0.5 : 1, cursor: safeInvPage <= 1 ? "not-allowed" : "pointer" }}
+                  >
+                    <ChevronLeft size={14} /> Prev
+                  </button>
+
+                  {visibleInvPages.map((item, idx) =>
+                    item === "ellipsis" ? (
+                      <span key={`el-${idx}`} style={{ padding: "0 4px", color: "#94a3b8" }}>…</span>
+                    ) : (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => setInvPage(item)}
+                        style={{
+                          minWidth: 30,
+                          height: 30,
+                          padding: "0 8px",
+                          borderRadius: 7,
+                          border: item === safeInvPage ? "none" : "1px solid #e2e8f0",
+                          background: item === safeInvPage ? "#0284c7" : "#ffffff",
+                          color: item === safeInvPage ? "#ffffff" : "#334155",
+                          fontSize: 12,
+                          fontWeight: item === safeInvPage ? 700 : 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {item}
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={safeInvPage >= totalInvPages}
+                    onClick={() => setInvPage((p) => Math.min(totalInvPages, p + 1))}
+                    style={{ ...secondaryBtn, opacity: safeInvPage >= totalInvPages ? 0.5 : 1, cursor: safeInvPage >= totalInvPages ? "not-allowed" : "pointer" }}
+                  >
+                    Next <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+        </div>
+      )}
+
+      {/* ── CREDIT NOTES ── */}
+      {tab === "credit_notes" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <section style={cardStyle}>
+            <h2 style={sectionTitle}>Issue Credit Note</h2>
+            <p style={sectionSub}>Process returns, pricing adjustments, or rebates for outlets.</p>
+            <form onSubmit={handleCreateCN} style={formGrid}>
+              <Field label="Outlet *">
+                <select required value={cnOutletId} onChange={(e) => setCnOutletId(e.target.value)} style={inputStyle}>
+                  <option value="">— Select outlet —</option>
+                  {outlets.slice().sort((a, b) => a.name.localeCompare(b.name)).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                </select>
+              </Field>
+              <Field label="Sale / Invoice Ref (Optional)">
+                <input value={cnRef} onChange={(e) => setCnRef(e.target.value)} placeholder="e.g. SALE-12345" style={inputStyle} />
+              </Field>
+              <Field label="Credit Amount (₦) *">
+                <input type="number" min="1" step="0.01" required value={cnAmount} onChange={(e) => setCnAmount(e.target.value)} placeholder="0.00" style={inputStyle} />
+              </Field>
+              <Field label="Reason *">
+                <input required value={cnReason} onChange={(e) => setCnReason(e.target.value)} placeholder="e.g. Returned damaged case / price rebate" style={inputStyle} />
+              </Field>
+              <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16, fontSize: 12.5 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, cursor: "pointer" }}>
+                  <input type="checkbox" checked={cnApplyVat} onChange={(e) => setCnApplyVat(e.target.checked)} />
+                  Include 7.5% VAT (Nigeria)
+                </label>
+                {Number(cnAmount) > 0 && (
+                  <span style={{ color: "#475569" }}>
+                    Subtotal: <strong>{fmtN(Number(cnAmount))}</strong>
+                    {cnApplyVat && <> + VAT (7.5%): <strong>{fmtN(Number(cnAmount) * NIGERIA_VAT_RATE)}</strong></>}
+                    {" "}• Total: <strong>{fmtN(Number(cnAmount) * (cnApplyVat ? 1 + NIGERIA_VAT_RATE : 1))}</strong>
+                  </span>
+                )}
+              </div>
+              <div style={{ gridColumn: "1 / -1" }}>
+                <button type="submit" disabled={submitting} style={primaryBtn}><Plus size={14} /> Create Credit Note</button>
+              </div>
+            </form>
+          </section>
+
+          <section style={cardStyle}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h2 style={sectionTitle}>Credit Notes List ({creditNotes.length})</h2>
+              <button type="button" onClick={() => downloadCsv("credit-notes.csv", ["CN#", "Outlet", "Sale Ref", "Amount", "Reason", "Status", "By", "Date"], creditNotes.map((c) => [c.creditNoteNo, c.outletName, c.saleReference || "", String(c.amount), c.reason, c.status, c.issuedByName || "", c.createdAt]))} style={secondaryBtn}><Download size={13} /> Export CSV</button>
+            </div>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                <thead>
+                  <tr style={{ borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#64748b", fontSize: 11, textTransform: "uppercase" }}>
+                    <th style={thStyle}>CN #</th><th style={thStyle}>Outlet</th><th style={thStyle}>Sale Ref</th><th style={thStyle}>Amount</th><th style={thStyle}>Reason</th><th style={thStyle}>Status</th><th style={{ ...thStyle, textAlign: "right" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedCreditNotes.map((c) => (
+                    <tr key={c.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>{c.creditNoteNo}</td>
+                      <td style={tdStyle}>{c.outletName}</td>
+                      <td style={tdStyle}>{c.saleReference || "—"}</td>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>
+                        {fmtN(c.amount)}
+                        {c.vatAmount > 0 && <div style={{ fontSize: 10.5, color: "#64748b", fontWeight: 500 }}>Incl. {fmtN(c.vatAmount)} VAT</div>}
+                      </td>
+                      <td style={tdStyle}>{c.reason}{c.voidReason ? ` (Void: ${c.voidReason})` : ""}</td>
+                      <td style={{ ...tdStyle, textTransform: "capitalize", fontWeight: 700 }}>{c.status}</td>
+                      <td style={{ ...tdStyle, textAlign: "right" }}>
+                        <div style={{ display: "inline-flex", gap: 5 }}>
+                          {c.status === "draft" && <button type="button" onClick={() => void handleCNStatus(c, "approved")} style={secondaryBtn}>Approve</button>}
+                          {c.status === "approved" && <button type="button" onClick={() => void handleCNStatus(c, "applied")} style={{ ...primaryBtn, padding: "5px 9px", fontSize: 11.5 }}>Apply to Invoice</button>}
+                          {(c.status === "draft" || c.status === "approved") && <button type="button" onClick={() => void handleCNStatus(c, "void")} style={{ ...secondaryBtn, color: "#b91c1c" }}>Void</button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {creditNotes.length === 0 && <tr><td colSpan={7} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No credit notes issued yet.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <SimplePager
+              total={creditNotes.length}
+              page={cnPage}
+              pageSize={FIN_TABLE_PAGE_SIZE}
+              label="credit notes"
+              onPageChange={setCnPage}
+            />
+          </section>
+        </div>
+      )}
+
+      {/* ── PURCHASE ORDERS ── */}
+      {tab === "purchase_orders" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <section style={cardStyle}>
+            <h2 style={sectionTitle}>Create Purchase Order (PO)</h2>
+            <p style={sectionSub}>Issue supplier orders linked to your target warehouse and SKU.</p>
+            <form onSubmit={handleCreatePO} style={formGrid}>
+              <Field label="Supplier Name *"><input required value={poSupplier} onChange={(e) => setPoSupplier(e.target.value)} placeholder="e.g. PenEdge Distillery" style={inputStyle} /></Field>
+              <Field label="Target Warehouse">
+                <select value={poWhId} onChange={(e) => setPoWhId(e.target.value)} style={inputStyle}>
+                  {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name} ({w.code})</option>)}
+                </select>
+              </Field>
+              <Field label="Product (SKU)">
+                <select value={poProductId} onChange={(e) => setPoProductId(e.target.value)} style={inputStyle}>
+                  {drinks.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.bottles_per_case} btl/cs)</option>)}
+                </select>
+              </Field>
+              <Field label="Quantity *">
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input type="number" min="1" required value={poQty} onChange={(e) => setPoQty(e.target.value)} placeholder="Qty" style={inputStyle} />
+                  <select value={poUnit} onChange={(e) => setPoUnit(e.target.value as any)} style={{ ...inputStyle, width: 100 }}><option value="cases">Cases</option><option value="bottles">Bottles</option></select>
+                </div>
+              </Field>
+              <Field label={`Unit Cost (₦ per ${poUnit === "cases" ? "case" : "bottle"}) *`}><input type="number" min="0" step="0.01" required value={poUnitCost} onChange={(e) => setPoUnitCost(e.target.value)} style={inputStyle} /></Field>
+              <Field label="Expected Date"><input type="date" value={poExpectedDate} onChange={(e) => setPoExpectedDate(e.target.value)} style={inputStyle} /></Field>
+              <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16, fontSize: 12.5 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, cursor: "pointer" }}>
+                  <input type="checkbox" checked={poApplyVat} onChange={(e) => setPoApplyVat(e.target.checked)} />
+                  Include 7.5% VAT (Nigeria)
+                </label>
+                {Number(poQty) > 0 && Number(poUnitCost) > 0 && (() => {
+                  const sub = Number(poQty) * Number(poUnitCost);
+                  const vat = poApplyVat ? sub * NIGERIA_VAT_RATE : 0;
+                  return (
+                    <span style={{ color: "#475569" }}>
+                      Subtotal: <strong>{fmtN(sub)}</strong>
+                      {poApplyVat && <> + VAT (7.5%): <strong>{fmtN(vat)}</strong></>}
+                      {" "}• Total: <strong>{fmtN(sub + vat)}</strong>
+                    </span>
+                  );
+                })()}
+              </div>
+              <div style={{ gridColumn: "1 / -1" }}><Field label="Notes"><input value={poNotes} onChange={(e) => setPoNotes(e.target.value)} placeholder="Delivery terms / payment reference" style={inputStyle} /></Field></div>
+              <div style={{ gridColumn: "1 / -1" }}><button type="submit" disabled={submitting} style={primaryBtn}><Plus size={14} /> Create Purchase Order</button></div>
+            </form>
+          </section>
+
+          <section style={cardStyle}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h2 style={sectionTitle}>Purchase Orders ({purchaseOrders.length})</h2>
+              <button type="button" onClick={() => downloadCsv("purchase-orders.csv", ["PO#", "Supplier", "Warehouse", "Product", "Qty (Btl)", "Total (NGN)", "Expected", "Status"], purchaseOrders.map((p) => [p.poNumber, p.supplierName, whMap.get(p.warehouseId || "")?.name || "", p.productName, String(p.quantityBottles), String(p.totalAmount), p.expectedDate || "", p.status]))} style={secondaryBtn}><Download size={13} /> Export CSV</button>
+            </div>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                <thead>
+                  <tr style={{ borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#64748b", fontSize: 11, textTransform: "uppercase" }}>
+                    <th style={thStyle}>PO #</th><th style={thStyle}>Supplier</th><th style={thStyle}>Warehouse</th><th style={thStyle}>Product</th><th style={thStyle}>Qty</th><th style={thStyle}>Total</th><th style={thStyle}>Status</th><th style={{ ...thStyle, textAlign: "right" }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedPOs.map((p) => (
+                    <tr key={p.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>{p.poNumber}</td>
+                      <td style={tdStyle}>{p.supplierName}</td>
+                      <td style={tdStyle}>{whMap.get(p.warehouseId || "")?.code || "—"}</td>
+                      <td style={tdStyle}>{p.productName}</td>
+                      <td style={tdStyle}>{formatCasesAndBottles(p.quantityBottles, p.bottlesPerCase)}</td>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>
+                        {fmtN(p.totalAmount)}
+                        {p.vatAmount > 0 && <div style={{ fontSize: 10.5, color: "#64748b", fontWeight: 500 }}>Incl. {fmtN(p.vatAmount)} VAT</div>}
+                      </td>
+                      <td style={{ ...tdStyle, textTransform: "capitalize", fontWeight: 700 }}>
+                        {p.status}
+                        {p.grnReference && <div style={{ fontSize: 10.5, color: "#065f46" }}>{p.grnReference}</div>}
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: "right" }}>
+                        <div style={{ display: "inline-flex", gap: 5 }}>
+                          {p.status === "draft" && <button type="button" onClick={() => void handlePOStatus(p.id, "ordered")} style={secondaryBtn}>Mark Ordered</button>}
+                          {p.status === "ordered" && <button type="button" disabled={submitting} onClick={() => void handleReceivePO(p)} style={{ ...primaryBtn, padding: "5px 9px", fontSize: 11.5 }}>Receive → GRN</button>}
+                          {(p.status === "draft" || p.status === "ordered") && <button type="button" onClick={() => void handlePOStatus(p.id, "cancelled")} style={{ ...secondaryBtn, color: "#b91c1c" }}>Cancel</button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {purchaseOrders.length === 0 && <tr><td colSpan={8} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No purchase orders yet.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <SimplePager
+              total={purchaseOrders.length}
+              page={poPage}
+              pageSize={FIN_TABLE_PAGE_SIZE}
+              label="purchase orders"
+              onPageChange={setPoPage}
+            />
+          </section>
+        </div>
+      )}
+
+      {/* ── INVENTORY SNAPSHOT ── */}
+      {tab === "inventory" && (
+        <section style={cardStyle}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+            <div>
+              <h2 style={sectionTitle}>Inventory Records &amp; Valuation (WAC)</h2>
+              <p style={sectionSub}>Live balances across all company warehouses. Total WAC Value: <strong>{fmtN(statements.inventoryValuationWac)}</strong></p>
+            </div>
+            <Link to="/inventory" style={{ ...primaryBtn, textDecoration: "none" }}>
+              <Boxes size={14} /> Open Full Inventory Control
+            </Link>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#64748b", fontSize: 11, textTransform: "uppercase" }}>
+                  <th style={thStyle}>Warehouse</th><th style={thStyle}>Product</th><th style={thStyle}>On-Hand</th><th style={thStyle}>Damaged</th><th style={thStyle}>Avg Unit Cost</th><th style={thStyle}>Valuation (WAC)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paginatedStock.map((s) => {
+                  const avail = Math.max(0, s.onHandBottles - s.reservedBottles - s.damagedBottles);
+                  return (
+                    <tr key={s.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={tdStyle}><strong>{whMap.get(s.warehouseId)?.code || "WH"}</strong> {whMap.get(s.warehouseId)?.name}</td>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>{s.productName}</td>
+                      <td style={tdStyle}>{formatCasesAndBottles(s.onHandBottles, s.bottlesPerCase)}</td>
+                      <td style={{ ...tdStyle, color: s.damagedBottles > 0 ? "#b91c1c" : "#64748b" }}>{formatCasesAndBottles(s.damagedBottles, s.bottlesPerCase)}</td>
+                      <td style={tdStyle}>{fmtN(s.avgUnitCost)}/btl</td>
+                      <td style={{ ...tdStyle, fontWeight: 700, color: "#065f46" }}>{fmtN(avail * s.avgUnitCost)}</td>
+                    </tr>
+                  );
+                })}
+                {stock.length === 0 && <tr><td colSpan={6} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No stock records yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <SimplePager
+            total={stock.length}
+            page={finInvPage}
+            pageSize={FIN_TABLE_PAGE_SIZE}
+            label="stock records"
+            onPageChange={setFinInvPage}
+          />
+        </section>
+      )}
+
+      {/* ── BANK ACCOUNTS & RECONCILIATION ── */}
+      {tab === "banking" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 14 }}>
+            <KpiCard label="Book Balance" value={fmtN(bookBalance)} sub="Opening + all recorded txns" />
+            <KpiCard label="Reconciled Balance" value={fmtN(reconciledBalance)} sub="Matched against bank statement" />
+            <KpiCard label="Unreconciled Diff." value={fmtN(bookBalance - reconciledBalance)} sub={`${filteredBankTxns.filter((t) => !t.reconciled).length} unreconciled item(s)`} />
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(330px, 1fr))", gap: 16 }}>
+            <section style={cardStyle}>
+              <h2 style={sectionTitle}>Add Bank Account</h2>
+              <form onSubmit={handleCreateBank} style={formGrid}>
+                <Field label="Bank Name *"><input required value={baBankName} onChange={(e) => setBaBankName(e.target.value)} placeholder="e.g. GTBank / Zenith" style={inputStyle} /></Field>
+                <Field label="Account Name *"><input required value={baAccName} onChange={(e) => setBaAccName(e.target.value)} placeholder="PenEdge Limited" style={inputStyle} /></Field>
+                <Field label="Account Number *"><input required value={baAccNum} onChange={(e) => setBaAccNum(e.target.value)} placeholder="0123456789" style={inputStyle} /></Field>
+                <Field label="Opening Balance (₦)"><input type="number" step="0.01" value={baOpenBal} onChange={(e) => setBaOpenBal(e.target.value)} placeholder="0.00" style={inputStyle} /></Field>
+                <div style={{ gridColumn: "1 / -1" }}><button type="submit" disabled={submitting} style={primaryBtn}><Plus size={14} /> Add Account</button></div>
+              </form>
+            </section>
+
+            <section style={cardStyle}>
+              <h2 style={sectionTitle}>Record Bank Transaction</h2>
+              <form onSubmit={handleCreateTxn} style={formGrid}>
+                <Field label="Bank Account *">
+                  <select required value={btAccId} onChange={(e) => setBtAccId(e.target.value)} style={inputStyle}>
+                    <option value="">— Select —</option>
+                    {bankAccounts.map((a) => <option key={a.id} value={a.id}>{a.bankName} ({a.accountNumber})</option>)}
+                  </select>
+                </Field>
+                <Field label="Date *"><input type="date" required value={btDate} onChange={(e) => setBtDate(e.target.value)} style={inputStyle} /></Field>
+                <Field label="Type"><select value={btType} onChange={(e) => setBtType(e.target.value as BankTxnType)} style={inputStyle}><option value="credit">Credit (Inflow)</option><option value="debit">Debit (Outflow)</option></select></Field>
+                <Field label="Category"><input value={btCategory} onChange={(e) => setBtCategory(e.target.value)} placeholder="Sales Receipt / Rent / Utilities" style={inputStyle} /></Field>
+                <Field label="Amount (₦) *"><input type="number" min="0.01" step="0.01" required value={btAmount} onChange={(e) => setBtAmount(e.target.value)} style={inputStyle} /></Field>
+                <Field label="Reference"><input value={btRef} onChange={(e) => setBtRef(e.target.value)} placeholder="NIP / Cheque #" style={inputStyle} /></Field>
+                <div style={{ gridColumn: "1 / -1" }}><Field label="Description *"><input required value={btDesc} onChange={(e) => setBtDesc(e.target.value)} placeholder="e.g. Payment from MegaMart" style={inputStyle} /></Field></div>
+                <div style={{ gridColumn: "1 / -1" }}><button type="submit" disabled={submitting} style={primaryBtn}><Plus size={14} /> Log Transaction</button></div>
+              </form>
+            </section>
+          </div>
+
+          <section style={cardStyle}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+              <h2 style={sectionTitle}>Bank Statement Reconciliation</h2>
+              <select value={selectedBankId} onChange={(e) => setSelectedBankId(e.target.value)} style={{ ...inputStyle, width: "auto" }}>
+                <option value="ALL">All Accounts ({bankAccounts.length})</option>
+                {bankAccounts.map((a) => <option key={a.id} value={a.id}>{a.bankName} — {fmtN(a.currentBalance)}</option>)}
+              </select>
+            </div>
+
+            {selectedBankAccount && (
+              <form
+                onSubmit={handleSaveStatementBalance}
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "flex-end",
+                  gap: 10,
+                  marginBottom: 14,
+                  padding: "12px 14px",
+                  borderRadius: 10,
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                }}
+              >
+                <Field label="Statement Date">
+                  <input type="date" value={stmtDateInput} onChange={(e) => setStmtDateInput(e.target.value)} style={{ ...inputStyle, width: "auto" }} />
+                </Field>
+                <Field label="Statement Closing Balance (₦)">
+                  <input type="number" step="0.01" value={stmtBalanceInput} onChange={(e) => setStmtBalanceInput(e.target.value)} placeholder="From bank PDF" style={{ ...inputStyle, width: 190 }} />
+                </Field>
+                <button type="submit" style={secondaryBtn}>Save Statement Balance</button>
+                {selectedBankAccount.statementBalance !== null && (
+                  <div style={{ fontSize: 12.5, marginLeft: "auto", color: Math.abs(selectedBankAccount.statementBalance - reconciledBalance) < 0.01 ? "#065f46" : "#b91c1c", fontWeight: 700 }}>
+                    {Math.abs(selectedBankAccount.statementBalance - reconciledBalance) < 0.01
+                      ? "Statement Reconciled (₦0 variance)"
+                      : `Variance vs Statement: ${fmtN(selectedBankAccount.statementBalance - reconciledBalance)}`}
+                  </div>
+                )}
+              </form>
+            )}
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                <thead>
+                  <tr style={{ borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#64748b", fontSize: 11, textTransform: "uppercase" }}>
+                    <th style={thStyle}>Date</th><th style={thStyle}>Account</th><th style={thStyle}>Category</th><th style={thStyle}>Description</th><th style={thStyle}>Amount</th><th style={thStyle}>Status</th><th style={{ ...thStyle, textAlign: "right" }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedBankTxns.map((t) => (
+                    <tr key={t.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={tdStyle}>{t.txnDate}</td>
+                      <td style={tdStyle}>{bankMap.get(t.bankAccountId)?.bankName || "—"}</td>
+                      <td style={tdStyle}>{t.category}</td>
+                      <td style={tdStyle}>{t.description} {t.referenceNo ? `(${t.referenceNo})` : ""}</td>
+                      <td style={{ ...tdStyle, fontWeight: 700, color: t.txnType === "credit" ? "#065f46" : "#b91c1c" }}>
+                        {t.txnType === "credit" ? "+" : "-"}{fmtN(t.amount)}
+                      </td>
+                      <td style={tdStyle}>
+                        <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: t.reconciled ? "#dcfce7" : "#fef9c3", color: t.reconciled ? "#166534" : "#854d0e" }}>
+                          {t.reconciled ? "Reconciled" : "Unreconciled"}
+                        </span>
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: "right" }}>
+                        <button type="button" onClick={() => void handleToggleReconcile(t)} style={secondaryBtn}>
+                          <CheckCircle2 size={12} /> {t.reconciled ? "Unmatch" : "Reconcile"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredBankTxns.length === 0 && <tr><td colSpan={7} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No bank transactions recorded yet.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <SimplePager
+              total={filteredBankTxns.length}
+              page={bankPage}
+              pageSize={FIN_TABLE_PAGE_SIZE}
+              label="transactions"
+              onPageChange={setBankPage}
+            />
+          </section>
+        </div>
+      )}
+
+      {/* ── FINANCIAL REPORTS (P&L, BALANCE SHEET, CASH FLOW) ── */}
+      {tab === "reports" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={{ ...cardStyle, display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {([
+                { id: "pnl", label: "Profit & Loss" },
+                { id: "balance_sheet", label: "Balance Sheet" },
+                { id: "cash_flow", label: "Cash Flow Statement" },
+              ] as const).map((r) => (
+                <button key={r.id} type="button" onClick={() => setReportType(r.id)} style={{ ...secondaryBtn, background: reportType === r.id ? "#0284c7" : "#fff", color: reportType === r.id ? "#fff" : "#334155", borderColor: reportType === r.id ? "#0284c7" : "#cbd5e1" }}>
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+              <input type="date" value={repFrom} onChange={(e) => setRepFrom(e.target.value)} style={{ ...inputStyle, width: "auto" }} aria-label="From date" />
+              <input type="date" value={repTo} onChange={(e) => setRepTo(e.target.value)} style={{ ...inputStyle, width: "auto" }} aria-label="To date" />
+              <button type="button" onClick={exportReportCsv} style={primaryBtn}><Download size={14} /> Export CSV</button>
+            </div>
+          </div>
+
+          <section style={cardStyle}>
+            {reportType === "pnl" && (
+              <>
+                <h2 style={sectionTitle}>Profit &amp; Loss Statement (Income Statement)</h2>
+                <p style={sectionSub}>Live performance from sales, credit notes, inventory COGS, damages, and bank operating expenses.</p>
+                <StatementRow label="Gross Sales Revenue" value={fmtN(statements.grossRevenue)} />
+                <StatementRow label="Less: Credit Notes (Approved / Applied)" value={`-${fmtN(statements.creditNotesTotal)}`} muted />
+                <StatementRow label="Net Revenue" value={fmtN(statements.netRevenue)} bold />
+                <StatementRow label="Less: Cost of Goods Sold (COGS)" value={`-${fmtN(statements.cogs)}`} muted />
+                <StatementRow label={`Gross Profit (${statements.grossMarginPct}% Margin)`} value={fmtN(statements.grossProfit)} bold highlight />
+                <StatementRow label="Less: Inventory Damage Write-offs" value={`-${fmtN(statements.damageWriteOffs)}`} muted />
+                <StatementRow label="Less: Operating Expenses (Bank Debits)" value={`-${fmtN(statements.operatingExpenses)}`} muted />
+                <StatementRow label={`Net Profit / (Loss) (${statements.netMarginPct}% Net Margin)`} value={`${statements.netProfit >= 0 ? "+" : ""}${fmtN(statements.netProfit)}`} bold final />
+              </>
+            )}
+
+            {reportType === "balance_sheet" && (
+              <>
+                <h2 style={sectionTitle}>Balance Sheet (Statement of Financial Position)</h2>
+                <p style={sectionSub}>Snapshot of Assets, Liabilities, and Net Equity.</p>
+                <StatementRow label="ASSETS — Cash & Bank Balances" value={fmtN(statements.cashAndBankBalance)} />
+                <StatementRow label="ASSETS — Inventory Valuation (WAC)" value={fmtN(statements.inventoryValuationWac)} />
+                <StatementRow label="ASSETS — Accounts Receivable" value={fmtN(statements.accountsReceivable)} />
+                <StatementRow label="Total Assets" value={fmtN(statements.totalAssets)} bold highlight />
+                <StatementRow label="LIABILITIES — Open Purchase Orders" value={fmtN(statements.openPurchaseOrdersLiability)} muted />
+                <StatementRow label="LIABILITIES — Unapplied Credit Notes" value={fmtN(statements.unappliedCreditNotesLiability)} muted />
+                <StatementRow label="Total Liabilities" value={fmtN(statements.totalLiabilities)} bold />
+                <StatementRow label="EQUITY — Net Assets / Retained Earnings" value={fmtN(statements.equityNetAssets)} bold final />
+              </>
+            )}
+
+            {reportType === "cash_flow" && (
+              <>
+                <h2 style={sectionTitle}>Cash Flow Statement</h2>
+                <p style={sectionSub}>Tracks cash inflows and outflows across Operating and Investing activities.</p>
+                <StatementRow label="Opening Cash Balance" value={fmtN(statements.openingCash)} bold />
+                <StatementRow label="Operating — Cash Collected from Sales" value={`+${fmtN(statements.cashCollectedSales)}`} />
+                <StatementRow label="Operating — Other Bank Credit Inflows" value={`+${fmtN(statements.cashCreditInflows)}`} />
+                <StatementRow label="Operating — Operating Cash Outflows" value={`-${fmtN(statements.cashPaidOperating)}`} muted />
+                <StatementRow label="Net Operating Cash Flow" value={fmtN(statements.netOperatingCashFlow)} bold highlight />
+                <StatementRow label="Investing — Inventory Purchases (GRN)" value={`-${fmtN(statements.cashPaidInventoryPurchases)}`} muted />
+                <StatementRow label="Net Change in Cash" value={`${statements.netCashChange >= 0 ? "+" : ""}${fmtN(statements.netCashChange)}`} bold />
+                <StatementRow label="Ending Cash Balance" value={fmtN(statements.endingCash)} bold final />
+              </>
+            )}
+          </section>
+        </div>
+      )}
+      {/* ── USER GUIDE ── */}
+      {tab === "guide" && (
+        <FinanceUserGuideTab onNavigate={(next) => setTab(next)} />
+      )}
+    </div>
+  );
+}
+
+function SimplePager({
+  total,
+  page,
+  pageSize,
+  label,
+  onPageChange,
+}: {
+  total: number;
+  page: number;
+  pageSize: number;
+  label: string;
+  onPageChange: (next: number) => void;
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (total <= pageSize) return null;
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * pageSize + 1;
+  const end = Math.min(safePage * pageSize, total);
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, paddingTop: 12, marginTop: 6, borderTop: "1px solid #f1f5f9", fontSize: 12.5, color: "#64748b" }}>
+      <span>
+        Showing <strong style={{ color: "#0f172a" }}>{start}</strong>–<strong style={{ color: "#0f172a" }}>{end}</strong> of <strong style={{ color: "#0f172a" }}>{total}</strong> {label}
+      </span>
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <button type="button" disabled={safePage <= 1} onClick={() => onPageChange(Math.max(1, safePage - 1))} style={{ ...secondaryBtn, opacity: safePage <= 1 ? 0.5 : 1 }}>
+          <ChevronLeft size={14} /> Prev
+        </button>
+        <span style={{ fontSize: 12, fontWeight: 600, color: "#334155" }}>
+          Page {safePage} / {totalPages}
+        </span>
+        <button type="button" disabled={safePage >= totalPages} onClick={() => onPageChange(Math.min(totalPages, safePage + 1))} style={{ ...secondaryBtn, opacity: safePage >= totalPages ? 0.5 : 1 }}>
+          Next <ChevronRight size={14} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function StatementRow({ label, value, bold, muted, highlight, final }: { label: string; value: string; bold?: boolean; muted?: boolean; highlight?: boolean; final?: boolean }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "11px 14px", borderBottom: final ? "2px solid #0f172a" : "1px solid #f1f5f9", background: final ? "#e0f2fe" : highlight ? "#f0fdf4" : "transparent", fontSize: bold ? 13.5 : 13, fontWeight: bold ? 800 : 500, color: muted ? "#64748b" : final ? "#0c4a6e" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+      <span>{label}</span>
+      <span>{value}</span>
+    </div>
+  );
+}
+
+function KpiCard({ label, value, sub }: { label: string; value: string; sub: string }) {
+  return (
+    <div style={cardStyle}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.03em" }}>{label}</div>
+      <div style={{ fontSize: 21, fontWeight: 800, color: "#0f172a", marginTop: 6, fontVariantNumeric: "tabular-nums" }}>{value}</div>
+      <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 3 }}>{sub}</div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "#334155", marginBottom: 4 }}>{label}</label>
+      {children}
+    </div>
+  );
+}
+
+const cardStyle: React.CSSProperties = { background: "#fff", border: "1px solid #e2e8f0", borderRadius: 14, padding: "18px 20px", boxShadow: "0 2px 10px rgba(15,23,42,0.04)" };
+const sectionTitle: React.CSSProperties = { margin: 0, fontSize: 15.5, fontWeight: 800, color: "#0f172a" };
+const sectionSub: React.CSSProperties = { margin: "4px 0 14px", fontSize: 12.5, color: "#64748b" };
+const formGrid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 };
+const inputStyle: React.CSSProperties = { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", fontSize: 13, color: "#0f172a", boxSizing: "border-box" };
+const primaryBtn: React.CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 9, border: "none", background: "#0284c7", color: "#fff", fontSize: 12.5, fontWeight: 700, cursor: "pointer" };
+const secondaryBtn: React.CSSProperties = { display: "inline-flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#334155", fontSize: 12, fontWeight: 600, cursor: "pointer" };
+const thStyle: React.CSSProperties = { padding: "8px 10px", whiteSpace: "nowrap" };
+const tdStyle: React.CSSProperties = { padding: "10px", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };

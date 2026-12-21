@@ -176,6 +176,8 @@ export const COMM_ROLE_CATALOG: CommRoleMeta[] = [
   { key: "administrator", name: "System Administrator", shortName: "Admin", tier: "national", color: "#b91c1c", bg: "#fee2e2" },
   { key: "hr", name: "Human Resources (HR)", shortName: "HR", tier: "national", color: "#047857", bg: "#d1fae5" },
   { key: "national_sales_manager", name: "National Sales Manager", shortName: "NSM", tier: "national", color: "#0369a1", bg: "#e0f2fe" },
+  { key: "trade_marketing_manager", name: "Trade Marketing Manager", shortName: "TMM", tier: "national", color: "#7c3aed", bg: "#ede9fe" },
+  { key: "finance_accounts_manager", name: "Finance & Accounts Manager", shortName: "FIN", tier: "national", color: "#0369a1", bg: "#e0f2fe" },
   { key: "regional_sales_manager", name: "Regional Sales Manager", shortName: "RSM", tier: "regional", color: "#b45309", bg: "#fef3c7" },
   { key: "sales_executive", name: "Trade Manager", shortName: "TM", tier: "regional", color: "#4338ca", bg: "#e0e7ff" },
   { key: "brand_ambassador", name: "Brand Ambassador", shortName: "BA", tier: "field", color: "#059669", bg: "#ecfdf5" },
@@ -600,6 +602,12 @@ export function normalizeCommRoleKey(rawRole?: string | null): string {
   if (clean === "nsm" || clean === "national_sales_manager" || clean === "a0000000-0000-4000-8000-000000000003") {
     return "national_sales_manager";
   }
+  if (clean === "tmm" || clean === "trade_marketing_manager" || clean.includes("trade_marketing") || clean === "a0000000-0000-4000-8000-000000000008") {
+    return "trade_marketing_manager";
+  }
+  if (clean === "fin" || clean === "accountant" || clean === "finance_accounts_manager" || clean.includes("finance") || clean === "a0000000-0000-4000-8000-000000000009") {
+    return "finance_accounts_manager";
+  }
   if (clean === "rsm" || clean === "regional_sales_manager" || clean === "a0000000-0000-4000-8000-000000000005") {
     return "regional_sales_manager";
   }
@@ -617,7 +625,13 @@ export function normalizeCommRoleKey(rawRole?: string | null): string {
 
 export function isNationalLeadershipRole(roleKey?: string | null): boolean {
   const norm = normalizeCommRoleKey(roleKey);
-  return norm === "administrator" || norm === "hr" || norm === "national_sales_manager";
+  return (
+    norm === "administrator" ||
+    norm === "hr" ||
+    norm === "national_sales_manager" ||
+    norm === "trade_marketing_manager" ||
+    norm === "finance_accounts_manager"
+  );
 }
 
 export function isManagementCommRole(roleKey?: string | null): boolean {
@@ -626,6 +640,8 @@ export function isManagementCommRole(roleKey?: string | null): boolean {
     norm === "administrator" ||
     norm === "hr" ||
     norm === "national_sales_manager" ||
+    norm === "trade_marketing_manager" ||
+    norm === "finance_accounts_manager" ||
     norm === "regional_sales_manager" ||
     norm === "sales_executive"
   );
@@ -1564,6 +1580,10 @@ export function formatRoleName(roleKey: string): string {
       return "Human Resources";
     case "national_sales_manager":
       return "National Sales Manager";
+    case "trade_marketing_manager":
+      return "Trade Marketing Manager";
+    case "finance_accounts_manager":
+      return "Finance & Accounts Manager";
     case "regional_sales_manager":
       return "Regional Sales Manager";
     case "sales_executive":

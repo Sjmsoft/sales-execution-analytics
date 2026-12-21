@@ -63,10 +63,51 @@ export function isAdminRole(staff: any | null, role: any | null): boolean {
 }
 
 /**
+ * Checks whether the user is a Trade Marketing Manager (TMM).
+ */
+export function isTradeMarketingManagerRole(staff: any | null, role: any | null): boolean {
+  const roleKey = getEffectiveRoleKey(staff, role);
+  const roleName = normalize(role?.name || staff?.user_roles?.name || "");
+  return (
+    roleKey === "trade_marketing_manager" ||
+    roleKey === "tmm" ||
+    roleKey.includes("trade_marketing") ||
+    roleName.includes("trade marketing") ||
+    roleKey === "a0000000-0000-4000-8000-000000000008"
+  );
+}
+
+/**
+ * Checks whether the user is a Finance & Accounts Manager (FIN / Accountant).
+ */
+export function isFinanceManagerRole(staff: any | null, role: any | null): boolean {
+  const roleKey = getEffectiveRoleKey(staff, role);
+  const roleName = normalize(role?.name || staff?.user_roles?.name || "");
+  return (
+    roleKey === "finance_accounts_manager" ||
+    roleKey === "fin" ||
+    roleKey === "accountant" ||
+    roleKey.includes("finance_accounts") ||
+    roleName.includes("finance & accounts") ||
+    roleName.includes("accountant") ||
+    roleKey === "a0000000-0000-4000-8000-000000000009"
+  );
+}
+
+/**
+ * Checks whether the user can access the Finance & Accounts Hub (Admin & FIN).
+ */
+export function canAccessFinance(staff: any | null, role: any | null): boolean {
+  return isAdminRole(staff, role) || isFinanceManagerRole(staff, role);
+}
+
+/**
  * Checks whether the user has Executive Command Center access (Admin, NSM, HR, or level-2 executive with all-sales access).
+ * Trade Marketing Managers and Finance & Accounts Managers have their own dedicated dashboards.
  */
 export function isExecutiveRole(staff: any | null, role: any | null): boolean {
   if (isAdminRole(staff, role) || isHrRole(staff, role)) return true;
+  if (isTradeMarketingManagerRole(staff, role) || isFinanceManagerRole(staff, role)) return false;
   const roleKey = getEffectiveRoleKey(staff, role);
   const roleName = normalize(role?.name || staff?.user_roles?.name || "");
   return (
@@ -76,6 +117,43 @@ export function isExecutiveRole(staff: any | null, role: any | null): boolean {
     roleName.includes("national sales") ||
     roleKey === "a0000000-0000-4000-8000-000000000003" ||
     (role?.hierarchy_level === 2 && (role?.can_view_all_sales === true || role?.can_manage_staff === true))
+  );
+}
+
+/**
+ * Checks whether the user is allowed to add/manage external WhatsApp numbers
+ * (Trade Marketing Manager, National Sales Manager, Human Resources, and Administrator).
+ */
+export function canManageExternalWhatsApp(staff: any | null, role: any | null): boolean {
+  if (isAdminRole(staff, role) || isHrRole(staff, role) || isTradeMarketingManagerRole(staff, role)) {
+    return true;
+  }
+  const roleKey = getEffectiveRoleKey(staff, role);
+  const roleName = normalize(role?.name || staff?.user_roles?.name || "");
+  return (
+    roleKey === "national_sales_manager" ||
+    roleKey === "nsm" ||
+    roleKey.includes("national_sales") ||
+    roleName.includes("national sales") ||
+    roleKey === "a0000000-0000-4000-8000-000000000003"
+  );
+}
+
+/**
+ * Checks whether the user is allowed to access the Inventory Management module.
+ * Restricted to Administrator, National Sales Manager (NSM), and Finance & Accounts Manager (FIN).
+ */
+export function canAccessInventory(staff: any | null, role: any | null): boolean {
+  if (isAdminRole(staff, role) || isFinanceManagerRole(staff, role)) return true;
+  if (isHrRole(staff, role) || isTradeMarketingManagerRole(staff, role)) return false;
+  const roleKey = getEffectiveRoleKey(staff, role);
+  const roleName = normalize(role?.name || staff?.user_roles?.name || "");
+  return (
+    roleKey === "national_sales_manager" ||
+    roleKey === "nsm" ||
+    roleKey.includes("national_sales") ||
+    roleName.includes("national sales") ||
+    roleKey === "a0000000-0000-4000-8000-000000000003"
   );
 }
 
@@ -122,6 +200,8 @@ export function getUserScope(staff: any | null, role: any | null): UserScope {
 
   const isHR = isHrRole(staff, role);
   const isAdmin = isAdminRole(staff, role);
+  const isTMM = isTradeMarketingManagerRole(staff, role);
+  const isFIN = isFinanceManagerRole(staff, role);
 
   const isNSM =
     roleKey === "national_sales_manager" ||
@@ -130,11 +210,13 @@ export function getUserScope(staff: any | null, role: any | null): UserScope {
     roleName.includes("national sales") ||
     roleKey === "a0000000-0000-4000-8000-000000000003";
 
-  // Tier 1: National View (Admin, NSM, HR) -> Sees all staff activity data from all regions and users
+  // Tier 1: National View (Admin, NSM, HR, TMM, FIN) -> Sees all outlets, regions, sales, and inventory
   const isNational =
     isAdmin ||
     isHR ||
     isNSM ||
+    isTMM ||
+    isFIN ||
     role?.hierarchy_level === 1 ||
     (role?.hierarchy_level === 2 && (role?.can_view_all_sales === true || role?.can_manage_staff === true));
 

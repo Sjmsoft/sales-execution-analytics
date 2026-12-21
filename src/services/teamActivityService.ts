@@ -69,7 +69,9 @@ function isFieldVisitRole(roleKey?: string | null): boolean {
     k === "regional_sales_manager" ||
     k === "rsm" ||
     k === "national_sales_manager" ||
-    k === "nsm"
+    k === "nsm" ||
+    k === "trade_marketing_manager" ||
+    k === "tmm"
   );
 }
 

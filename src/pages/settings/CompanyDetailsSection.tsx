@@ -21,6 +21,7 @@ import {
   saveCompanyDetails,
   type CompanyDetails,
 } from "../../services/companyDetailsService";
+import { ExternalWhatsAppContactsPanel } from "../../components/whatsapp/ExternalWhatsAppContactsPanel";
 
 export function CompanyDetailsSection() {
   const { staff, user } = useAuth();
@@ -577,6 +578,9 @@ export function CompanyDetailsSection() {
           </span>
         </div>
       </div>
+
+      {/* External WhatsApp Numbers Directory (TMM, NSM, HR & Admin) */}
+      <ExternalWhatsAppContactsPanel />
     </div>
   );
 }

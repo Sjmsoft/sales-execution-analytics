@@ -4,7 +4,7 @@ import { useAuth } from "../../context/AuthContext";
 import { createMultipleSales } from "../../services/salesService";
 import { addNotification } from "../../services/notificationService";
 import { getOutlets, getDrinkTypes, createOutlet } from "../../services/referenceService";
-import { getActiveVisit, createVisit, type ActiveVisit } from "../../services/visitsService";
+import { getActiveVisit, createVisit, getVisits, type ActiveVisit } from "../../services/visitsService";
 import { getUserScope, filterOutletsByScope } from "../../services/dataScopeService";
 import { getCurrentPosition, formatGpsError } from "../visits/visitsUtils";
 import {
@@ -87,6 +87,7 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
 
   // Reference data
   const [outlets, setOutlets] = useState<OutletOption[]>([]);
+  const [recentOutletIds, setRecentOutletIds] = useState<string[]>([]);
   const [drinkTypes, setDrinkTypes] = useState<DrinkTypeOption[]>([]);
   const [activeVisit, setActiveVisit] = useState<ActiveVisit | null>(null);
 
@@ -138,10 +139,17 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
 
     async function loadData() {
       try {
-        const [outletData, drinkData, active] = await Promise.all([
+        const now = new Date();
+        const thirtyDaysAgo = new Date(now);
+        thirtyDaysAgo.setDate(now.getDate() - 30);
+        const toYmd = (d: Date) =>
+          `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+        const [outletData, drinkData, active, recentVisits] = await Promise.all([
           getOutlets(),
           getDrinkTypes(),
           staff?.id ? getActiveVisit(staff.id) : Promise.resolve(null),
+          staff?.id ? getVisits(toYmd(thirtyDaysAgo), toYmd(now)).catch(() => []) : Promise.resolve([]),
         ]);
 
         if (cancelled) return;
@@ -151,7 +159,45 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
         setDrinkTypes(drinkData);
         setActiveVisit(active);
 
-        // Pre-select outlet if checked in
+        // Build ordered list of recently visited outlet IDs for this user
+        const byId = new Map(scopedOutlets.map((o) => [o.id, o]));
+        const byName = new Map(scopedOutlets.map((o) => [(o.name || "").trim().toLowerCase(), o]));
+        const staffNameLower = (staff?.name || "").trim().toLowerCase();
+        const myRecentVisits = (recentVisits || [])
+          .filter(
+            (v) =>
+              (v.staffId && staff?.id && v.staffId === staff.id) ||
+              (!v.staffId && staffNameLower && (v.staff || "").trim().toLowerCase() === staffNameLower)
+          )
+          .sort((a, b) => {
+            const ta = a.checkInIso ? new Date(a.checkInIso).getTime() : new Date(a.date).getTime();
+            const tb = b.checkInIso ? new Date(b.checkInIso).getTime() : new Date(b.date).getTime();
+            return tb - ta;
+          });
+
+        const recIds: string[] = [];
+        const seen = new Set<string>();
+        for (const v of myRecentVisits) {
+          const matched =
+            (v.outletId ? byId.get(v.outletId) : undefined) ||
+            (v.outlet ? byName.get(v.outlet.trim().toLowerCase()) : undefined);
+          if (matched && !seen.has(matched.id)) {
+            seen.add(matched.id);
+            recIds.push(matched.id);
+          }
+          if (recIds.length >= 5) break;
+        }
+        if (recIds.length === 0 && staff?.id && typeof localStorage !== "undefined") {
+          try {
+            const lastId = localStorage.getItem(`penedge_last_visited_outlet_${staff.id}`);
+            if (lastId && byId.has(lastId)) recIds.push(lastId);
+          } catch {
+            // ignore storage errors
+          }
+        }
+        setRecentOutletIds(recIds);
+
+        // Pre-select outlet if checked in; otherwise default to most recently visited outlet
         if (active) {
           const matched = scopedOutlets.find(
             (o) => o.id === active.outletId || o.name === active.outlet
@@ -161,6 +207,8 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
           } else if (active.outletId) {
             setOutletId(active.outletId);
           }
+        } else if (recIds.length > 0) {
+          setOutletId(recIds[0]);
         }
       } catch (err: unknown) {
         console.error(err);
@@ -190,8 +238,24 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
   }, [onClose, loading, savingNewOutlet]);
 
   const filteredOutlets = useMemo(() => {
-    return [...outlets].sort((a, b) => a.name.localeCompare(b.name));
-  }, [outlets]);
+    const rank = new Map(recentOutletIds.map((id, idx) => [id, idx]));
+    return [...outlets].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id)! : Number.POSITIVE_INFINITY;
+      const rb = rank.has(b.id) ? rank.get(b.id)! : Number.POSITIVE_INFINITY;
+      if (ra !== rb) return ra - rb;
+      return a.name.localeCompare(b.name);
+    });
+  }, [outlets, recentOutletIds]);
+
+  const recentOutletSet = useMemo(() => new Set(recentOutletIds), [recentOutletIds]);
+  const recentOutletChips = useMemo(
+    () =>
+      recentOutletIds
+        .map((id) => outlets.find((o) => o.id === id))
+        .filter((o): o is OutletOption => Boolean(o))
+        .slice(0, 4),
+    [recentOutletIds, outlets]
+  );
 
   const selectedOutletObj = useMemo(() => {
     return outlets.find((o) => o.id === outletId);
@@ -752,10 +816,45 @@ export function NewSaleDialog({ onSaved, onClose }: NewSaleDialogProps) {
                   options={filteredOutlets.map((o) => ({
                     value: o.id,
                     label: o.state ? `${o.name} (${o.state})` : o.name,
-                    sublabel: o.address || o.region_id || undefined,
+                    sublabel: recentOutletSet.has(o.id)
+                      ? `Recent • ${o.address || o.region_id || "Visited recently"}`
+                      : o.address || o.region_id || undefined,
                     keywords: `${o.name} ${o.address || ""} ${o.state || ""} ${o.region_id || ""}`,
                   }))}
                 />
+
+                {!Boolean(isBrandAmbassador && activeVisit) && recentOutletChips.length > 0 && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: "#64748b" }}>Recent:</span>
+                    {recentOutletChips.map((ro) => {
+                      const activeChip = outletId === ro.id;
+                      return (
+                        <button
+                          key={ro.id}
+                          type="button"
+                          onClick={() => setOutletId(ro.id)}
+                          style={{
+                            padding: "3px 9px",
+                            borderRadius: 999,
+                            border: activeChip ? "1px solid #059669" : "1px solid #cbd5e1",
+                            background: activeChip ? "#ecfdf5" : "#f8fafc",
+                            color: activeChip ? "#065f46" : "#334155",
+                            fontSize: 11.5,
+                            fontWeight: activeChip ? 700 : 600,
+                            cursor: "pointer",
+                            maxWidth: 190,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                          title={ro.state ? `${ro.name} (${ro.state})` : ro.name}
+                        >
+                          {ro.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {selectedOutletObj && (
                   <span className="field-hint-text">

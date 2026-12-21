@@ -436,7 +436,12 @@ export default function CheckIn() {
     roleNameLower.includes("trade manager") ||
     roleNameLower.includes("sales executive") ||
     roleNameLower.includes("regional sales manager");
-  const isOutletVisitOnly = isTmOrRsm || isVsr;
+  const isTmm =
+    roleKey === "trade_marketing_manager" ||
+    roleKey === "tmm" ||
+    roleKey.includes("trade_marketing") ||
+    roleNameLower.includes("trade marketing");
+  const isOutletVisitOnly = isTmOrRsm || isVsr || isTmm;
 
   const {
     userLocation,
@@ -840,17 +845,70 @@ export default function CheckIn() {
     return [...scoped].sort((a, b) => a.name.localeCompare(b.name));
   }, [outlets, userScope, regionFilterMode]);
 
+  // Track recently visited outlets (from monthly visits + localStorage fallback)
+  const recentVisitedOutlets = useMemo(() => {
+    const seen = new Set<string>();
+    const result: Outlet[] = [];
+    const byId = new Map(outlets.map((o) => [o.id, o]));
+    const byName = new Map(outlets.map((o) => [(o.name || "").trim().toLowerCase(), o]));
+
+    const sortedVisits = [...myMonthVisits].sort((a, b) => {
+      const ta = a.checkInIso ? new Date(a.checkInIso).getTime() : new Date(a.date).getTime();
+      const tb = b.checkInIso ? new Date(b.checkInIso).getTime() : new Date(b.date).getTime();
+      return tb - ta;
+    });
+
+    for (const v of sortedVisits) {
+      const matched =
+        (v.outletId ? byId.get(v.outletId) : undefined) ||
+        (v.outlet ? byName.get(v.outlet.trim().toLowerCase()) : undefined);
+      if (matched && !seen.has(matched.id)) {
+        seen.add(matched.id);
+        result.push(matched);
+      }
+      if (result.length >= 5) break;
+    }
+
+    if (result.length === 0 && staff?.id && typeof localStorage !== "undefined") {
+      try {
+        const lastId = localStorage.getItem(`penedge_last_visited_outlet_${staff.id}`);
+        if (lastId && byId.has(lastId)) {
+          result.push(byId.get(lastId)!);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    return result;
+  }, [myMonthVisits, outlets, staff?.id]);
+
+  const recentOutletIds = useMemo(
+    () => new Set(recentVisitedOutlets.map((o) => o.id)),
+    [recentVisitedOutlets]
+  );
+
   const filteredDropdownOutlets = useMemo(() => {
-    if (!dropdownSearch.trim()) return assignedRegionOutlets;
-    const q = dropdownSearch.toLowerCase();
-    return assignedRegionOutlets.filter(
-      (o) =>
-        o.name.toLowerCase().includes(q) ||
-        (o.address ?? "").toLowerCase().includes(q) ||
-        (o.lga ?? "").toLowerCase().includes(q) ||
-        (o.state ?? "").toLowerCase().includes(q)
-    );
-  }, [assignedRegionOutlets, dropdownSearch]);
+    const q = dropdownSearch.trim().toLowerCase();
+    const base = q
+      ? assignedRegionOutlets.filter(
+          (o) =>
+            o.name.toLowerCase().includes(q) ||
+            (o.address ?? "").toLowerCase().includes(q) ||
+            (o.lga ?? "").toLowerCase().includes(q) ||
+            (o.state ?? "").toLowerCase().includes(q)
+        )
+      : assignedRegionOutlets;
+
+    if (recentVisitedOutlets.length === 0) return base;
+    const rank = new Map(recentVisitedOutlets.map((o, idx) => [o.id, idx]));
+    return [...base].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id)! : Number.POSITIVE_INFINITY;
+      const rb = rank.has(b.id) ? rank.get(b.id)! : Number.POSITIVE_INFINITY;
+      if (ra !== rb) return ra - rb;
+      return a.name.localeCompare(b.name);
+    });
+  }, [assignedRegionOutlets, dropdownSearch, recentVisitedOutlets]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -872,12 +930,34 @@ export default function CheckIn() {
     }
   }, [isDropdownOpen]);
 
-  // Auto-select first outlet if none selected and outlets are loaded
+  // Auto-select outlet: prioritize ?outletId= query param, then most recently visited outlet, then first outlet
   useEffect(() => {
-    if (!selectedOutlet && assignedRegionOutlets.length > 0) {
-      setSelectedOutlet(assignedRegionOutlets[0]);
+    if (selectedOutlet || assignedRegionOutlets.length === 0) return;
+
+    const params = new URLSearchParams(location.search);
+    const paramOutletId = params.get("outletId");
+    if (paramOutletId) {
+      const matchedParam =
+        outlets.find((o) => o.id === paramOutletId) ||
+        assignedRegionOutlets.find((o) => o.id === paramOutletId);
+      if (matchedParam) {
+        setSelectedOutlet(matchedParam);
+        return;
+      }
     }
-  }, [assignedRegionOutlets, selectedOutlet]);
+
+    if (recentVisitedOutlets.length > 0) {
+      const mostRecentInScope = recentVisitedOutlets.find((ro) =>
+        assignedRegionOutlets.some((o) => o.id === ro.id)
+      );
+      if (mostRecentInScope) {
+        setSelectedOutlet(mostRecentInScope);
+        return;
+      }
+    }
+
+    setSelectedOutlet(assignedRegionOutlets[0]);
+  }, [assignedRegionOutlets, outlets, recentVisitedOutlets, selectedOutlet, location.search]);
 
   // Pre-Checkin GPS Verification Handler (Supports both Attendance Shift and Outlet Trade Visit)
   async function handleVerifyGps(forceFresh = false): Promise<VerifiedGpsData | null> {
@@ -1072,6 +1152,10 @@ export default function CheckIn() {
 
       if (staff?.id) {
         try {
+          localStorage.setItem(
+            `penedge_last_visited_outlet_${staff.id}`,
+            selectedOutlet.id
+          );
           localStorage.setItem(
             `penedge_checkin_coords_${staff.id}`,
             JSON.stringify({
@@ -2237,7 +2321,24 @@ export default function CheckIn() {
                         className={`checkin-dropdown-item ${selectedOutlet?.id === outlet.id ? "active" : ""}`}
                       >
                         <div>
-                          <div className="checkin-dropdown-item-title">{outlet.name}</div>
+                          <div className="checkin-dropdown-item-title" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <span>{outlet.name}</span>
+                            {recentOutletIds.has(outlet.id) && (
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  padding: "1px 6px",
+                                  borderRadius: 999,
+                                  background: "#ecfdf5",
+                                  color: "#047857",
+                                  border: "1px solid #a7f3d0",
+                                }}
+                              >
+                                Recent
+                              </span>
+                            )}
+                          </div>
                           <div className="checkin-dropdown-item-meta">
                             {outlet.address || "Territory Station"} • {outlet.state || "State"}
                             {hasValidOutletCoords(outlet) ? (
@@ -2254,6 +2355,46 @@ export default function CheckIn() {
                 </div>
               )}
             </div>
+
+            {recentVisitedOutlets.length > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: "#64748b", marginRight: 2 }}>
+                  Recent:
+                </span>
+                {recentVisitedOutlets.slice(0, 4).map((ro) => {
+                  const isActive = selectedOutlet?.id === ro.id;
+                  return (
+                    <button
+                      key={ro.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedOutlet(ro);
+                        setIsDropdownOpen(false);
+                        setGpsStatus("idle");
+                        setVerifiedGpsData(null);
+                      }}
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: 999,
+                        border: isActive ? "1px solid #059669" : "1px solid #cbd5e1",
+                        background: isActive ? "#ecfdf5" : "#f8fafc",
+                        color: isActive ? "#065f46" : "#334155",
+                        fontSize: 11.5,
+                        fontWeight: isActive ? 700 : 600,
+                        cursor: "pointer",
+                        maxWidth: 200,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                      title={`${ro.name}${ro.state ? ` • ${ro.state}` : ""}`}
+                    >
+                      {ro.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Step 3: Real-Time GPS & Geofence Verification */}

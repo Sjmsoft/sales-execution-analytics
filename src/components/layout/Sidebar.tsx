@@ -5,12 +5,17 @@ import {
   Activity,
   BarChart3,
   Bell,
+  BookOpen,
+  Boxes,
   BriefcaseBusiness,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  FileMinus2,
+  FileText,
   Gauge,
+  Landmark,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -20,6 +25,7 @@ import {
   Network,
   Search,
   Settings,
+  ShoppingBag,
   ShoppingCart,
   Store,
   Target,
@@ -34,10 +40,14 @@ import BrandLogo3D from "../brand/BrandLogo3D";
 import { getUnreadNotificationsCount, subscribeNotifications } from "../../services/notificationService";
 import { getUnreadMessagesCount, messagingEvents } from "../../services/messagingService";
 import {
+  canAccessFinance,
+  canAccessInventory,
   getEffectiveRoleKey,
   isAdminRole,
   isExecutiveRole,
   isFieldBaOrVsrRole,
+  isFinanceManagerRole,
+  isTradeMarketingManagerRole,
 } from "../../services/dataScopeService";
 
 type SidebarProps = {
@@ -49,11 +59,17 @@ type SidebarProps = {
 
 const navigationIcons: Record<string, LucideIcon> = {
   dashboard: LayoutDashboard,
+  finance: Landmark,
+  fin_invoicing: FileText,
+  fin_credit_notes: FileMinus2,
+  fin_po: ShoppingBag,
+  fin_guide: BookOpen,
   messages: MessageSquare,
   attendance: ClipboardCheck,
   sales: ShoppingCart,
   targets: Target,
   outlets: Store,
+  inventory: Boxes,
   visits: MapPin,
   log_visit: MapPinPlus,
   reports: BarChart3,
@@ -80,12 +96,25 @@ const navigationGroups: NavigationGroup[] = [
   {
     id: "overview",
     title: "Overview",
-    paths: ["/", "/check-in", "/messages", "/attendance"],
+    paths: ["/", "/tmm-dashboard", "/finance", "/check-in", "/messages", "/attendance"],
+  },
+  {
+    id: "finance_ops",
+    title: "Finance & Accounts",
+    paths: [
+      "/finance?tab=invoicing",
+      "/finance?tab=credit_notes",
+      "/finance?tab=purchase_orders",
+      "/finance?tab=inventory",
+      "/finance?tab=banking",
+      "/finance?tab=reports",
+      "/finance?tab=guide",
+    ],
   },
   {
     id: "execution",
     title: "Field & Trade",
-    paths: ["/sales", "/sales/tracker", "/targets", "/outlets", "/visits"],
+    paths: ["/sales", "/sales/tracker", "/targets", "/outlets", "/inventory", "/visits"],
   },
   {
     id: "analytics",
@@ -137,13 +166,26 @@ export default function Sidebar({
   const roleKey = getEffectiveRoleKey(staff, role);
   const isAdmin = isAdminRole(staff, role);
   const isExecutive = isExecutiveRole(staff, role);
+  const isTMM = isTradeMarketingManagerRole(staff, role);
+  const isFIN = isFinanceManagerRole(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
+  const hasInventoryAccess = canAccessInventory(staff, role);
+  const hasFinanceAccess = canAccessFinance(staff, role);
 
   // Filter items visible to this role
   const visibleItems = useMemo(
     () =>
       navigationItems
         .filter((item) => {
+          // Finance & Accounts Manager (FIN) sees a focused menu: Finance Hub, its 6 module links, Notifications, and Account & Password
+          if (isFIN) {
+            return (
+              item.path === "/" ||
+              item.path.startsWith("/finance?tab=") ||
+              item.path === "/notifications" ||
+              item.path === "/settings"
+            );
+          }
           // Unified Check-In & Attendance, Messages & Calls, Notifications, Account Settings, and Outlet Visits History are enabled for all users
           if (
             item.path === "/check-in" ||
@@ -168,21 +210,46 @@ export default function Sidebar({
               item.path === "/settings"
             );
           }
-          // Executive Command Center dashboard only visible to admin, NSM and HR
+          // Executive Command Center dashboard only visible to admin, NSM, HR (TMM & FIN see their own dashboards at /)
           if (item.path === "/") {
-            return isExecutive;
+            return isExecutive || isTMM || isFIN;
+          }
+          // Dedicated TMM Dashboard link visible to Admin only (TMM accesses it at /)
+          if (item.path === "/tmm-dashboard") {
+            return isAdmin;
+          }
+          // Dedicated Finance Hub link visible to Admin only (FIN accesses it at /)
+          if (item.path === "/finance") {
+            return isAdmin && hasFinanceAccess;
+          }
+          // Inventory Management: Admin & NSM only
+          if (item.path === "/inventory") {
+            return hasInventoryAccess;
           }
           if (item.path.startsWith("/settings/")) {
             return isAdmin;
           }
           return roleKey ? item.roles.includes(roleKey) : true;
         })
-        .map((item) =>
-          item.path === "/settings" && !isAdmin
-            ? { ...item, label: "Account & Password" }
-            : item
-        ),
-    [roleKey, isAdmin, isExecutive, isBA]
+        .map((item) => {
+          if (item.path === "/settings" && !isAdmin) {
+            return { ...item, label: "Account & Password" };
+          }
+          if (item.path === "/" && isTMM) {
+            return { ...item, label: "TMM Dashboard" };
+          }
+          if (item.path === "/" && isFIN) {
+            return { ...item, label: "Finance Hub" };
+          }
+          if (item.path === "/check-in" && isTMM) {
+            return { ...item, label: "Outlet Trade Visit" };
+          }
+          if (item.path === "/visits/activity" && isTMM) {
+            return { ...item, label: "BA Activity Monitor" };
+          }
+          return item;
+        }),
+    [roleKey, isAdmin, isExecutive, isTMM, isFIN, isBA, hasInventoryAccess, hasFinanceAccess]
   );
 
   // Filter items by search query if user is searching
@@ -351,7 +418,12 @@ export default function Sidebar({
                           end={item.path === "/"}
                           className={({ isActive }) => {
                             const effectiveActive =
-                              item.path === "/settings?tab=workSchedules"
+                              item.path.startsWith("/finance?tab=")
+                                ? (location.pathname === "/finance" || location.pathname === "/") &&
+                                  currentTabParam === item.path.split("tab=")[1]
+                                : item.path === "/"
+                                ? location.pathname === "/" && !currentTabParam
+                                : item.path === "/settings?tab=workSchedules"
                                 ? location.pathname === "/settings" &&
                                   currentTabParam === "workSchedules"
                                 : item.path === "/settings"
