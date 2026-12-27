@@ -36,10 +36,12 @@ import {
   canAccessInventory,
   getEffectiveRoleKey,
   isAdminRole,
+  isBrandAmbassadorRole,
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
   isTradeMarketingManagerRole,
+  isVsrRole,
 } from "../../services/dataScopeService";
 
 type MobileNavProps = {
@@ -92,13 +94,12 @@ export default function MobileNav({
   const isTMM = isTradeMarketingManagerRole(staff, role);
   const isFIN = isFinanceManagerRole(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
+  const isOnlyBA = isBrandAmbassadorRole(staff, role);
   const hasInventoryAccess = canAccessInventory(staff, role);
-  const isVsr =
-    roleKey === "vsr" ||
-    roleKey === "van_sales_rep" ||
-    roleKey === "van_sales_representative";
+  const isVsr = isVsrRole(staff, role);
   const isAttendanceExcluded =
     isTMM ||
+    isVsr ||
     roleKey === "regional_sales_manager" ||
     roleKey === "rsm" ||
     roleKey === "sales_executive" ||
@@ -137,14 +138,19 @@ export default function MobileNav({
           {
             label: isVsr || isTMM
               ? "Outlet Trade Visit"
-              : isBA
+              : isOnlyBA
               ? "Daily Attendance"
               : "Check-In & Attendance",
             path: "/check-in",
             icon: ClipboardCheck,
             badge: "GPS",
           },
-          { label: "Outlet Visits History", path: "/visits", icon: History, badge: null },
+          {
+            label: isOnlyBA ? "Attendance History" : "Outlet Visits History",
+            path: isOnlyBA ? "/visits?tab=attendance" : "/visits",
+            icon: History,
+            badge: null,
+          },
           ...(!isBA ? [{ label: "Outlets Directory", path: "/outlets", icon: Store, badge: null }] : []),
           ...(hasInventoryAccess ? [{ label: "Inventory Control", path: "/inventory", icon: Boxes, badge: "Admin" }] : []),
           { label: "Sales Transactions", path: "/sales", icon: ShoppingCart, badge: null },
@@ -189,7 +195,7 @@ export default function MobileNav({
             },
           ]),
     ],
-    [isAdmin, isExecutive, isTMM, isFIN, isBA, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess],
+    [isAdmin, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess],
   );
 
   // Filtered drawer items for search
@@ -293,7 +299,7 @@ export default function MobileNav({
 
           {/* 4. Visits History Tab */}
           <NavLink
-            to="/visits"
+            to={isOnlyBA ? "/visits?tab=attendance" : "/visits"}
             onClick={() => {
               if (isDrawerOpen) onCloseDrawer();
               if (showQuickActionModal) setShowQuickActionModal(false);
@@ -301,12 +307,12 @@ export default function MobileNav({
             className={({ isActive }) =>
               `mobile-nav-tab ${isActive ? "active" : ""}`
             }
-            aria-label="Outlet Visits History"
+            aria-label={isOnlyBA ? "Attendance History" : "Outlet Visits History"}
           >
             <div className="tab-icon-wrap">
-              <Store size={20} />
+              {isOnlyBA ? <History size={20} /> : <Store size={20} />}
             </div>
-            <span className="tab-label">Visits</span>
+            <span className="tab-label">{isOnlyBA ? "Attendance" : "Visits"}</span>
           </NavLink>
 
           {/* 5. More Menu Tab */}
@@ -368,21 +374,23 @@ export default function MobileNav({
             </div>
 
             <div className="quick-action-cards">
-              <Link
-                to="/visits/check-in"
-                className="quick-action-card highlight-outlet"
-                onClick={() => setShowQuickActionModal(false)}
-              >
-                <div className="qa-card-icon">
-                  <Store size={22} />
-                </div>
-                <div className="qa-card-copy">
-                  <div className="qa-card-badge">Primary</div>
-                  <strong>Outlet Visit Check-In</strong>
-                  <span>Audit store inventory, verify GPS location &amp; log visit outcome</span>
-                </div>
-                <ChevronRight size={18} className="qa-arrow" />
-              </Link>
+              {!isOnlyBA && (
+                <Link
+                  to="/visits/check-in"
+                  className="quick-action-card highlight-outlet"
+                  onClick={() => setShowQuickActionModal(false)}
+                >
+                  <div className="qa-card-icon">
+                    <Store size={22} />
+                  </div>
+                  <div className="qa-card-copy">
+                    <div className="qa-card-badge">Primary</div>
+                    <strong>Outlet Visit Check-In</strong>
+                    <span>Audit store inventory, verify GPS location &amp; log visit outcome</span>
+                  </div>
+                  <ChevronRight size={18} className="qa-arrow" />
+                </Link>
+              )}
 
               {!isAttendanceExcluded && (
                 <Link

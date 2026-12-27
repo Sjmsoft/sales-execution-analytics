@@ -65,6 +65,9 @@ export type ShiftSummaryData = {
 import {
   getUserScope,
   filterOutletsByScope,
+  isBrandAmbassadorRole,
+  isVsrRole,
+  isTradeMarketingManagerRole,
 } from "../services/dataScopeService";
 import {
   getCurrentPosition,
@@ -420,13 +423,8 @@ export default function CheckIn() {
   const { staff, role } = useAuth();
   const roleKey = (role?.key || staff?.user_roles?.key || staff?.assigned_role || "").toLowerCase().trim();
   const roleNameLower = (role?.name || staff?.user_roles?.name || "").toLowerCase();
-  const isBA = roleKey === "brand_ambassador" || roleKey === "ba";
-  const isVsr =
-    roleKey === "vsr" ||
-    roleKey === "van_sales_rep" ||
-    roleKey === "van_sales_representative" ||
-    roleNameLower.includes("van sales") ||
-    roleNameLower === "vsr";
+  const isBA = isBrandAmbassadorRole(staff, role);
+  const isVsr = isVsrRole(staff, role);
   const isTmOrRsm =
     roleKey === "sales_executive" ||
     roleKey === "tm" ||
@@ -436,11 +434,7 @@ export default function CheckIn() {
     roleNameLower.includes("trade manager") ||
     roleNameLower.includes("sales executive") ||
     roleNameLower.includes("regional sales manager");
-  const isTmm =
-    roleKey === "trade_marketing_manager" ||
-    roleKey === "tmm" ||
-    roleKey.includes("trade_marketing") ||
-    roleNameLower.includes("trade marketing");
+  const isTmm = isTradeMarketingManagerRole(staff, role);
   const isOutletVisitOnly = isTmOrRsm || isVsr || isTmm;
 
   const {
@@ -769,6 +763,11 @@ export default function CheckIn() {
             if (raw) cachedCoords = JSON.parse(raw);
           } catch { }
 
+          const resolvedVisitType: VisitType = isBA
+            ? "attendance"
+            : isOutletVisitOnly
+              ? "outlet"
+              : active.type;
           setCheckInState({
             visitId: active.id,
             outletName: active.outlet,
@@ -780,10 +779,10 @@ export default function CheckIn() {
             longitude: cachedCoords.longitude ?? 3.3792,
             accuracy: cachedCoords.accuracy ?? 10,
             distanceMeters: cachedCoords.distanceMeters ?? 0,
-            visitType: isOutletVisitOnly ? "outlet" : active.type,
+            visitType: resolvedVisitType,
             outcome: active.outcome,
           });
-          setSelectedVisitType(isOutletVisitOnly ? "outlet" : active.type);
+          setSelectedVisitType(resolvedVisitType);
           setElapsed(Math.floor((Date.now() - new Date(active.checkInAt).getTime()) / 1000));
           setPageStatus("checked-in");
         } else {
@@ -1204,15 +1203,20 @@ export default function CheckIn() {
     } catch (err: unknown) {
       if (err instanceof ActiveVisitExistsError) {
         const active = err.activeVisit;
+        const resolvedVisitType: VisitType = isBA
+          ? "attendance"
+          : isOutletVisitOnly
+            ? "outlet"
+            : active.type;
         setCheckInState({
           visitId: active.id,
           outletName: active.outlet,
           checkInTime: active.checkInAt,
           checkOutTime: null,
-          visitType: isOutletVisitOnly ? "outlet" : active.type,
+          visitType: resolvedVisitType,
           outcome: active.outcome,
         });
-        setSelectedVisitType(isOutletVisitOnly ? "outlet" : active.type);
+        setSelectedVisitType(resolvedVisitType);
         setElapsed(
           Math.max(0, Math.floor((Date.now() - new Date(active.checkInAt).getTime()) / 1000))
         );

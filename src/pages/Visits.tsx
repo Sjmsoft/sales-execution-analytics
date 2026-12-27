@@ -52,6 +52,8 @@ import {
   filterOutletsByScope,
   filterStaffByScope,
   getEffectiveRoleKey,
+  isBrandAmbassadorRole,
+  isFieldBaOrVsrRole,
 } from "../services/dataScopeService";
 import { FilterSelect, VisitDatePicker, type FilterSelectOption } from "./visits/VisitFilters";
 import { VisitsDashboard, type VisitsTab } from "./visits/VisitsDashboard";
@@ -149,12 +151,23 @@ function useVisits(
 export default function Visits() {
   const { staff, role } = useAuth();
   const userScope = useMemo(() => getUserScope(staff, role), [staff, role]);
-  const roleKey = (role?.key || staff?.user_roles?.key || staff?.assigned_role || "").toLowerCase();
-  const isBA = roleKey === "brand_ambassador" || roleKey === "ba" || roleKey === "vsr";
+  const roleKey = getEffectiveRoleKey(staff, role);
+  const isBA = isFieldBaOrVsrRole(staff, role);
+  const isOnlyBA = isBrandAmbassadorRole(staff, role);
 
   const [searchParams] = useSearchParams();
-  const initialTab = (searchParams.get("tab")?.toLowerCase() === "attendance" ? "Attendance" : "Visits") as VisitsTab;
+  const initialTab = (
+    isOnlyBA || searchParams.get("tab")?.toLowerCase() === "attendance"
+      ? "Attendance"
+      : "Visits"
+  ) as VisitsTab;
   const [activeTab, setActiveTab] = useState<VisitsTab>(initialTab);
+
+  useEffect(() => {
+    if (isOnlyBA && activeTab !== "Attendance") {
+      setActiveTab("Attendance");
+    }
+  }, [isOnlyBA, activeTab]);
 
   const [startDate, setStartDate] = useState(() => startOfCurrentMonthIsoDate());
   const [endDate, setEndDate] = useState(() => todayIsoDate());
@@ -828,7 +841,7 @@ export default function Visits() {
         >
           {(
             [
-              ["Visits", Store],
+              ...(!isOnlyBA ? ([["Visits", Store]] as const) : []),
               ["Attendance", CalendarCheck],
               ...(!isBA
                 ? ([

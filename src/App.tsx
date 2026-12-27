@@ -37,6 +37,7 @@ import AppLayout from "./components/layout/AppLayout";
 import ProtectedRoute from "./routes/ProtectedRoute";
 import {
   canAccessInventory,
+  isBrandAmbassadorRole,
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
@@ -127,6 +128,15 @@ function BaRestrictedRoute({ children }: { children: React.ReactNode }) {
 
   if (isBA) {
     return <Navigate to="/check-in" replace />;
+  }
+  return <>{children}</>;
+}
+
+function OutletVisitRoute({ children }: { children: React.ReactNode }) {
+  const { staff, role, loading } = useAuth();
+  if (loading) return null;
+  if (isBrandAmbassadorRole(staff, role)) {
+    return <Navigate to="/attendance" replace />;
   }
   return <>{children}</>;
 }
@@ -231,19 +241,35 @@ function ApplicationRoutes() {
                 />
                 <Route
                   path="/visits/check-in"
-                  element={<CheckIn />}
+                  element={
+                    <OutletVisitRoute>
+                      <CheckIn />
+                    </OutletVisitRoute>
+                  }
                 />
                 <Route
                   path="/visits/new"
-                  element={<CheckIn />}
+                  element={
+                    <OutletVisitRoute>
+                      <CheckIn />
+                    </OutletVisitRoute>
+                  }
                 />
                 <Route
                   path="/new-visit"
-                  element={<CheckIn />}
+                  element={
+                    <OutletVisitRoute>
+                      <CheckIn />
+                    </OutletVisitRoute>
+                  }
                 />
                 <Route
                   path="/outlet-visit"
-                  element={<CheckIn />}
+                  element={
+                    <OutletVisitRoute>
+                      <CheckIn />
+                    </OutletVisitRoute>
+                  }
                 />
 
                 {/* In-App Communications & Calls (Teams & WhatsApp Hub) */}

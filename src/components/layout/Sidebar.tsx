@@ -43,10 +43,12 @@ import {
   canAccessInventory,
   getEffectiveRoleKey,
   isAdminRole,
+  isBrandAmbassadorRole,
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
   isTradeMarketingManagerRole,
+  isVsrRole,
 } from "../../services/dataScopeService";
 
 type SidebarProps = {
@@ -168,6 +170,8 @@ export default function Sidebar({
   const isTMM = isTradeMarketingManagerRole(staff, role);
   const isFIN = isFinanceManagerRole(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
+  const isOnlyBA = isBrandAmbassadorRole(staff, role);
+  const isVsr = isVsrRole(staff, role);
   const hasInventoryAccess = canAccessInventory(staff, role);
 
   // Filter items visible to this role
@@ -239,15 +243,21 @@ export default function Sidebar({
           if (item.path === "/" && isFIN) {
             return { ...item, label: "Finance Hub" };
           }
-          if (item.path === "/check-in" && isTMM) {
+          if (item.path === "/check-in" && (isTMM || isVsr)) {
             return { ...item, label: "Outlet Trade Visit" };
+          }
+          if (item.path === "/check-in" && isOnlyBA) {
+            return { ...item, label: "Daily Attendance" };
+          }
+          if (item.path === "/visits" && isOnlyBA) {
+            return { ...item, label: "Attendance History", path: "/visits?tab=attendance" };
           }
           if (item.path === "/visits/activity" && isTMM) {
             return { ...item, label: "BA Activity Monitor" };
           }
           return item;
         }),
-    [roleKey, isAdmin, isExecutive, isTMM, isFIN, isBA, hasInventoryAccess]
+    [roleKey, isAdmin, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, hasInventoryAccess]
   );
 
   // Filter items by search query if user is searching
@@ -436,7 +446,7 @@ export default function Sidebar({
                             <>
                               <div className="nav-item-left">
                                 <Icon className="nav-icon" aria-hidden="true" />
-                                <span>{isBA && item.path === "/check-in" ? "Daily Attendance" : item.label}</span>
+                                <span>{item.label}</span>
                                 {item.path === "/messages" && unreadMsgCount > 0 && (
                                   <span
                                     className="nav-item-badge"

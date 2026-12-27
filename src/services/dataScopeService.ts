@@ -158,11 +158,38 @@ export function canAccessInventory(staff: any | null, role: any | null): boolean
 }
 
 /**
+ * Checks whether the user is a Brand Ambassador (Daily Attendance only, not VSR).
+ */
+export function isBrandAmbassadorRole(staff: any | null, role: any | null): boolean {
+  const roleKey = getEffectiveRoleKey(staff, role);
+  const roleName = normalize(role?.name || staff?.user_roles?.name || "");
+  return (
+    roleKey === "brand_ambassador" ||
+    roleKey === "ba" ||
+    roleName.includes("brand ambassador")
+  );
+}
+
+/**
+ * Checks whether the user is a Van Sales Representative (VSR - Outlet Trade Visit only).
+ */
+export function isVsrRole(staff: any | null, role: any | null): boolean {
+  const roleKey = getEffectiveRoleKey(staff, role);
+  const roleName = normalize(role?.name || staff?.user_roles?.name || "");
+  return (
+    roleKey === "vsr" ||
+    roleKey === "van_sales_rep" ||
+    roleKey === "van_sales_representative" ||
+    roleName.includes("van sales") ||
+    roleName === "vsr"
+  );
+}
+
+/**
  * Checks whether the user is a restricted field rep (Brand Ambassador or Van Sales Rep).
  */
 export function isFieldBaOrVsrRole(staff: any | null, role: any | null): boolean {
-  const roleKey = getEffectiveRoleKey(staff, role);
-  return roleKey === "brand_ambassador" || roleKey === "ba" || roleKey === "vsr";
+  return isBrandAmbassadorRole(staff, role) || isVsrRole(staff, role);
 }
 
 function matchRegion(itemRegion: string | null | undefined, assignedRegions: string[]): boolean {

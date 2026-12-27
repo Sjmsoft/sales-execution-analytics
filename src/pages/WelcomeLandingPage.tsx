@@ -20,10 +20,12 @@ import { useAuth } from "../context/AuthContext";
 import { useUserLocation } from "../hooks/useUserLocation";
 import {
   getEffectiveRoleKey,
+  isBrandAmbassadorRole,
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
   isTradeMarketingManagerRole,
+  isVsrRole,
 } from "../services/dataScopeService";
 import "./WelcomeLandingPage.css";
 import BrandLogo3D from "../components/brand/BrandLogo3D";
@@ -35,12 +37,15 @@ export default function WelcomeLandingPage() {
 
   const roleKey = getEffectiveRoleKey(staff, role);
   const isBA = isFieldBaOrVsrRole(staff, role);
+  const isOnlyBA = isBrandAmbassadorRole(staff, role);
+  const isVsr = isVsrRole(staff, role);
   const isExecutive = isExecutiveRole(staff, role);
   const isTMM = isTradeMarketingManagerRole(staff, role);
   const isFIN = isFinanceManagerRole(staff, role);
   const isAttendanceExcluded =
     isTMM ||
     isFIN ||
+    isVsr ||
     roleKey === "regional_sales_manager" ||
     roleKey === "rsm" ||
     roleKey === "sales_executive" ||
@@ -146,8 +151,10 @@ export default function WelcomeLandingPage() {
               Welcome to <span className="highlight-name">Pen Edge Sales Execution</span>
             </h1>
             <p>
-              {isBA
+              {isOnlyBA
                 ? "Your field session is active. Check in your daily shift attendance and review your shift records."
+                : isVsr
+                ? "Your field session is active. Check in your outlet trade visits, log sales, and track your targets."
                 : "Your session is active and verified. Choose an action below to proceed into your sales workspace."}
             </p>
 
@@ -158,11 +165,11 @@ export default function WelcomeLandingPage() {
                   <button
                     type="button"
                     className="pen-setup-primary-btn"
-                    onClick={() => navigate("/attendance")}
+                    onClick={() => navigate(isOnlyBA ? "/attendance" : "/visits/check-in")}
                     style={{ height: "46px", fontSize: "14px", padding: "0 20px" }}
                   >
-                    <ClipboardCheck size={18} />
-                    <span>Daily Attendance</span>
+                    {isOnlyBA ? <ClipboardCheck size={18} /> : <MapPin size={18} />}
+                    <span>{isOnlyBA ? "Daily Attendance" : "Outlet Trade Visit"}</span>
                     <ArrowRight size={16} />
                   </button>
                   <button
@@ -200,7 +207,7 @@ export default function WelcomeLandingPage() {
                   <button
                     type="button"
                     className="pen-signout-btn"
-                    onClick={() => navigate("/visits")}
+                    onClick={() => navigate(isOnlyBA ? "/visits?tab=attendance" : "/visits")}
                     style={{
                       background: "rgba(16, 185, 129, 0.15)",
                       color: "#6ee7b7",
@@ -211,7 +218,7 @@ export default function WelcomeLandingPage() {
                     }}
                   >
                     <BarChart3 size={16} />
-                    <span>Attendance History</span>
+                    <span>{isOnlyBA ? "Attendance History" : "Visits History"}</span>
                   </button>
                 </>
               ) : isFIN ? (
@@ -374,32 +381,40 @@ export default function WelcomeLandingPage() {
           <div className="pen-modules-grid">
             {isBA ? (
               <>
-                {/* Module for BA: Attendance Check-In */}
-                <Link to="/attendance" className="pen-module-card">
+                {/* Module for BA: Attendance Check-In / VSR: Outlet Trade Visit */}
+                <Link to={isOnlyBA ? "/attendance" : "/visits/check-in"} className="pen-module-card">
                   <div>
                     <div className="pen-module-icon-wrap green">
-                      <ClipboardCheck size={22} />
+                      {isOnlyBA ? <ClipboardCheck size={22} /> : <MapPin size={22} />}
                     </div>
-                    <h3>Daily Attendance</h3>
-                    <p>Clock in on-site at your assigned shift location with GPS verification and take end-of-shift photo proof.</p>
+                    <h3>{isOnlyBA ? "Daily Attendance" : "Outlet Trade Visit"}</h3>
+                    <p>
+                      {isOnlyBA
+                        ? "Clock in on-site at your assigned shift location with GPS verification and take end-of-shift photo proof."
+                        : "GPS verified outlet visits, photographic store audits, and field execution logs."}
+                    </p>
                   </div>
                   <div className="pen-module-cta">
-                    <span>Proceed to Clock-In</span>
+                    <span>{isOnlyBA ? "Proceed to Clock-In" : "Proceed to Visit Check-In"}</span>
                     <ArrowRight size={14} />
                   </div>
                 </Link>
 
-                {/* Module for BA: Attendance History */}
-                <Link to="/visits" className="pen-module-card">
+                {/* Module for BA: Attendance History / VSR: Visits History */}
+                <Link to={isOnlyBA ? "/visits?tab=attendance" : "/visits"} className="pen-module-card">
                   <div>
                     <div className="pen-module-icon-wrap blue">
                       <BarChart3 size={22} />
                     </div>
-                    <h3>Attendance History</h3>
-                    <p>Review your past shift logs, total hours worked, verified GPS coordinates, and shift close photo evidence.</p>
+                    <h3>{isOnlyBA ? "Attendance History" : "Outlet Visits History"}</h3>
+                    <p>
+                      {isOnlyBA
+                        ? "Review your past shift logs, total hours worked, verified GPS coordinates, and shift close photo evidence."
+                        : "Review your past outlet visit logs, outcomes, verified GPS coordinates, and photo evidence."}
+                    </p>
                   </div>
                   <div className="pen-module-cta">
-                    <span>View Attendance History</span>
+                    <span>{isOnlyBA ? "View Attendance History" : "View Visits History"}</span>
                     <ArrowRight size={14} />
                   </div>
                 </Link>
