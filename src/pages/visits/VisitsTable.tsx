@@ -12,6 +12,7 @@ import {
   FileText,
   LogOut,
   MapPin,
+  Pencil,
   RotateCcw,
   Store,
   Trash2,
@@ -40,6 +41,8 @@ type VisitsTableProps = {
   onSort: (field: SortField) => void;
   isMobile?: boolean;
   onDeleteVisit?: (visit: VisitRecord) => void;
+  onEditVisit?: (visit: VisitRecord) => void;
+  canAdminEdit?: boolean;
   onAdminCheckOut?: (visit: VisitRecord) => void;
   canAdminCheckOut?: boolean;
   isAttendanceTab?: boolean;
@@ -233,6 +236,8 @@ export function VisitsTable({
   onSort,
   isMobile = false,
   onDeleteVisit,
+  onEditVisit,
+  canAdminEdit = false,
   onAdminCheckOut,
   canAdminCheckOut = false,
   isAttendanceTab = false,
@@ -590,6 +595,24 @@ export function VisitsTable({
                           <span className="no-photo-text">No photo</span>
                         )}
 
+                        {canAdminEdit && onEditVisit && (
+                          <button
+                            type="button"
+                            className="visit-row-checkout-btn"
+                            style={{
+                              background: "#eff6ff",
+                              color: "#1d4ed8",
+                              border: "1px solid #bfdbfe",
+                            }}
+                            onClick={() => onEditVisit(visit)}
+                            title={`Admin Edit: Modify entry for ${visit.staff}`}
+                            aria-label={`Edit entry for ${visit.staff}`}
+                          >
+                            <Pencil size={13} />
+                            <span>Edit</span>
+                          </button>
+                        )}
+
                         {visit.status === "Active" && canAdminCheckOut && onAdminCheckOut && (
                           <button
                             type="button"
@@ -776,6 +799,22 @@ export function VisitsTable({
                       >
                         <Eye size={13} />
                         <span>Photo</span>
+                      </button>
+                    )}
+                    {canAdminEdit && onEditVisit && (
+                      <button
+                        type="button"
+                        className="mobile-card-checkout-btn"
+                        style={{
+                          background: "#eff6ff",
+                          color: "#1d4ed8",
+                          border: "1px solid #bfdbfe",
+                        }}
+                        onClick={() => onEditVisit(visit)}
+                        title={`Admin Edit: Modify entry for ${visit.staff}`}
+                      >
+                        <Pencil size={13} />
+                        <span>Edit</span>
                       </button>
                     )}
                     {visit.status === "Active" && canAdminCheckOut && onAdminCheckOut && (

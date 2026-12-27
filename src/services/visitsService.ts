@@ -1164,6 +1164,98 @@ export async function checkOutVisit(
   };
 }
 
+export type UpdateVisitInput = {
+  visitType?: VisitType;
+  outletId?: string;
+  checkInAt?: string;
+  checkOutAt?: string | null;
+  status?: VisitRecord["status"];
+  outcome?: string;
+  notes?: string;
+  editReason?: string;
+  editedByName?: string;
+};
+
+/**
+ * Admin-only update for correcting wrong attendance or outlet check-in entries.
+ * Persists directly to Supabase and appends a lightweight audit marker to notes.
+ */
+export async function updateVisitRecord(
+  visitId: string,
+  input: UpdateVisitInput
+): Promise<VisitRecord> {
+  if (!visitId) {
+    throw new Error("Missing visit ID.");
+  }
+
+  if (input.checkInAt && input.checkOutAt) {
+    const startMs = new Date(input.checkInAt).getTime();
+    const endMs = new Date(input.checkOutAt).getTime();
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+      throw new Error("Invalid check-in or check-out date/time.");
+    }
+    if (endMs < startMs) {
+      throw new Error("Check-out time cannot be earlier than check-in time.");
+    }
+  }
+
+  const updatePayload: Record<string, any> = {};
+  if (input.visitType) updatePayload.visit_type = input.visitType;
+  if (input.outletId && isValidUuid(input.outletId)) updatePayload.outlet_id = input.outletId;
+  if (input.checkInAt) updatePayload.check_in_at = input.checkInAt;
+  if (input.checkOutAt !== undefined) updatePayload.check_out_at = input.checkOutAt;
+  if (input.status) updatePayload.status = input.status;
+  if (input.outcome !== undefined) updatePayload.outcome = input.outcome;
+
+  if (input.notes !== undefined || input.editReason) {
+    const baseNotes = (input.notes ?? "").trim();
+    const reasonText = (input.editReason ?? "").trim();
+    if (reasonText) {
+      const editor = (input.editedByName || "Admin").trim();
+      const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+      const auditTag = `[Admin Edit: ${editor} | ${stamp} | ${reasonText}]`;
+      updatePayload.notes = baseNotes ? `${baseNotes} ${auditTag}` : auditTag;
+    } else {
+      updatePayload.notes = baseNotes;
+    }
+  }
+
+  const { error: updateError } = await (supabase.from("visits") as any)
+    .update(updatePayload)
+    .eq("id", visitId);
+
+  if (updateError) {
+    throw new Error(updateError.message || "Failed to update record in Supabase.");
+  }
+
+  const { data: fullRow, error: fetchError } = await (supabase.from("visits") as any)
+    .select(VISIT_COLUMNS)
+    .eq("id", visitId)
+    .maybeSingle();
+
+  if (fetchError || !fullRow) {
+    throw new Error(fetchError?.message || "Record was updated, but could not be reloaded.");
+  }
+
+  const mapped = mapVisit(fullRow as unknown as VisitRow);
+  const photoUrl = mapped.signOutPhotoRef
+    ? await resolveVisitPhotoUrl(mapped.signOutPhotoRef)
+    : null;
+  const finalRecord: VisitRecord = {
+    ...mapped,
+    photo: Boolean(photoUrl || mapped.signOutPhotoRef),
+    photoUrl,
+  };
+
+  // Sync local cache
+  const localVisits = getLocalVisits();
+  if (localVisits.some((v) => v.id === visitId)) {
+    saveLocalVisits(localVisits.map((v) => (v.id === visitId ? finalRecord : v)));
+  }
+
+  return finalRecord;
+}
+
 export async function deleteVisit(visitId: string) {
   const { error } = await supabase.from("visits").delete().eq("id", visitId);
   if (error) throw error;

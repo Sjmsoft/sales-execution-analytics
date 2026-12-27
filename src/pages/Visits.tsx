@@ -52,6 +52,7 @@ import {
   filterOutletsByScope,
   filterStaffByScope,
   getEffectiveRoleKey,
+  isAdminRole,
   isBrandAmbassadorRole,
   isFieldBaOrVsrRole,
 } from "../services/dataScopeService";
@@ -60,6 +61,7 @@ import { VisitsDashboard, type VisitsTab } from "./visits/VisitsDashboard";
 import { LeaderboardView } from "./visits/LeaderboardView";
 import { VisitsTable, type SortDirection, type SortField } from "./visits/VisitsTable";
 import { SignOutDialog } from "./visits/SignOutDialog";
+import { EditVisitDialog } from "./visits/EditVisitDialog";
 import { VisitsPageSkeleton } from "../components/ui/Skeleton";
 import { useMinimumLoading } from "../hooks/useMinimumLoading";
 import {
@@ -190,7 +192,9 @@ export default function Visits() {
       ),
     [role, staff]
   );
+  const canAdminEdit = useMemo(() => isAdminRole(staff, role), [staff, role]);
   const [adminCheckoutVisit, setAdminCheckoutVisit] = useState<ActiveVisit | null>(null);
+  const [editingVisit, setEditingVisit] = useState<VisitRecord | null>(null);
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
@@ -1389,6 +1393,8 @@ export default function Visits() {
             onSort={toggleSort}
             isMobile={isMobile}
             onDeleteVisit={handleDeleteVisit}
+            canAdminEdit={canAdminEdit}
+            onEditVisit={(visit) => setEditingVisit(visit)}
             onAdminCheckOut={(visit) => {
               setAdminCheckoutVisit({
                 ...visit,
@@ -1402,6 +1408,25 @@ export default function Visits() {
             loading={loading}
           />
         </section>
+      )}
+
+      {/* ── Admin Edit Attendance / Check-In Dialog ─────────────────── */}
+      {editingVisit && canAdminEdit && (
+        <EditVisitDialog
+          visit={editingVisit}
+          outlets={rawOutlets}
+          adminStaffName={staff?.name}
+          onSaved={(updated) => {
+            setVisits((current) => current.map((v) => (v.id === updated.id ? updated : v)));
+            setEditingVisit(null);
+            setCheckoutSuccessMessage(
+              `Updated ${updated.type === "attendance" ? "attendance" : "check-in"} entry for ${updated.staff}.`
+            );
+            setTimeout(() => setCheckoutSuccessMessage(""), 6000);
+            reload();
+          }}
+          onClose={() => setEditingVisit(null)}
+        />
       )}
 
       {/* ── Admin / HR Override Sign-Out Dialog ─────────────────────── */}
