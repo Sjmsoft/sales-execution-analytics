@@ -49,6 +49,7 @@ import {
 } from "../services/financeService";
 import { Skeleton } from "../components/ui/Skeleton";
 import { FinanceUserGuideTab } from "./finance/FinanceUserGuideTab";
+import { FinanceExpenditureTab } from "./finance/FinanceExpenditureTab";
 
 type FinTab =
   | "overview"
@@ -57,6 +58,7 @@ type FinTab =
   | "purchase_orders"
   | "inventory"
   | "banking"
+  | "expenditure"
   | "reports"
   | "guide";
 
@@ -86,6 +88,7 @@ const VALID_FIN_TABS: FinTab[] = [
   "purchase_orders",
   "inventory",
   "banking",
+  "expenditure",
   "reports",
   "guide",
 ];
@@ -126,6 +129,7 @@ export default function FinanceDashboard() {
   const [bankTransactions, setBankTransactions] = useState<BankTransaction[]>([]);
 
   // Filters
+  const [showInvoices, setShowInvoices] = useState(false);
   const [invSearch, setInvSearch] = useState("");
   const [invStatus, setInvStatus] = useState<"ALL" | "paid" | "partial" | "unpaid">("ALL");
   const [invPage, setInvPage] = useState(1);
@@ -792,8 +796,23 @@ export default function FinanceDashboard() {
               <p style={sectionSub}>View all outlet invoices and AR aging status across all regions.</p>
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {showInvoices && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInvSearch("");
+                    setInvStatus("ALL");
+                    setInvPage(1);
+                    setShowInvoices(false);
+                  }}
+                  style={secondaryBtn}
+                >
+                  Clear View
+                </button>
+              )}
               <button
                 type="button"
+                disabled={!showInvoices || filteredInvoices.length === 0}
                 onClick={() =>
                   downloadCsv(
                     "ar-invoices.csv",
@@ -810,7 +829,11 @@ export default function FinanceDashboard() {
                     ])
                   )
                 }
-                style={secondaryBtn}
+                style={{
+                  ...secondaryBtn,
+                  opacity: !showInvoices || filteredInvoices.length === 0 ? 0.5 : 1,
+                  cursor: !showInvoices || filteredInvoices.length === 0 ? "not-allowed" : "pointer",
+                }}
               >
                 <Download size={13} /> Export CSV
               </button>
@@ -819,15 +842,102 @@ export default function FinanceDashboard() {
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
             <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 320 }}>
               <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }} />
-              <input value={invSearch} onChange={(e) => setInvSearch(e.target.value)} placeholder="Search ref, outlet, product, rep..." style={{ ...inputStyle, paddingLeft: 32 }} />
+              <input
+                value={invSearch}
+                onChange={(e) => {
+                  setInvSearch(e.target.value);
+                  setInvPage(1);
+                  if (e.target.value.trim()) setShowInvoices(true);
+                }}
+                placeholder="Search ref, outlet, product, rep..."
+                style={{ ...inputStyle, paddingLeft: 32 }}
+              />
             </div>
-            <select value={invStatus} onChange={(e) => setInvStatus(e.target.value as any)} style={{ ...inputStyle, width: "auto" }}>
+            <select
+              value={invStatus}
+              onChange={(e) => {
+                setInvStatus(e.target.value as any);
+                setInvPage(1);
+                setShowInvoices(true);
+              }}
+              style={{ ...inputStyle, width: "auto" }}
+            >
               <option value="ALL">All Statuses</option>
               <option value="paid">Paid</option>
               <option value="partial">Partially Paid</option>
               <option value="unpaid">Unpaid / Credit</option>
             </select>
           </div>
+          {!showInvoices ? (
+            <div
+              style={{
+                border: "1px dashed #cbd5e1",
+                borderRadius: 12,
+                padding: "40px 20px",
+                textAlign: "center",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 10,
+                background: "#f8fafc",
+              }}
+            >
+              <Search size={24} color="#0284c7" />
+              <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 700, color: "#0f172a" }}>
+                Select which invoices to view
+              </h3>
+              <p style={{ margin: 0, fontSize: 13, color: "#64748b", maxWidth: 420 }}>
+                Search by reference, outlet, product, or rep above — or pick a status below to load invoices.
+              </p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center", marginTop: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInvStatus("ALL");
+                    setInvPage(1);
+                    setShowInvoices(true);
+                  }}
+                  style={{ padding: "8px 15px", borderRadius: 8, border: 0, background: "#0284c7", color: "#fff", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}
+                >
+                  All Invoices
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInvStatus("unpaid");
+                    setInvPage(1);
+                    setShowInvoices(true);
+                  }}
+                  style={{ padding: "8px 14px", borderRadius: 8, border: "1px solid #fecaca", background: "#fef2f2", color: "#991b1b", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
+                >
+                  Unpaid / Credit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInvStatus("partial");
+                    setInvPage(1);
+                    setShowInvoices(true);
+                  }}
+                  style={{ padding: "8px 14px", borderRadius: 8, border: "1px solid #fde68a", background: "#fefce8", color: "#854d0e", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
+                >
+                  Partially Paid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInvStatus("paid");
+                    setInvPage(1);
+                    setShowInvoices(true);
+                  }}
+                  style={{ padding: "8px 14px", borderRadius: 8, border: "1px solid #bbf7d0", background: "#f0fdf4", color: "#166534", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}
+                >
+                  Paid
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
               <thead>
@@ -950,6 +1060,8 @@ export default function FinanceDashboard() {
                 </div>
               )}
             </div>
+          )}
+            </>
           )}
         </section>
         </div>
@@ -1386,6 +1498,14 @@ export default function FinanceDashboard() {
           </section>
         </div>
       )}
+      {/* ── EXPENDITURE ── */}
+      {tab === "expenditure" && (
+        <FinanceExpenditureTab
+          staffId={staff?.id || null}
+          staffName={staff?.name || "Finance Manager"}
+        />
+      )}
+
       {/* ── USER GUIDE ── */}
       {tab === "guide" && (
         <FinanceUserGuideTab onNavigate={(next) => setTab(next)} />

@@ -69,6 +69,7 @@ export const navigationItems: NavigationItem[] = [
   { label: "Purchase Orders", path: "/finance?tab=purchase_orders", icon: "fin_po", roles: ["finance_accounts_manager", "fin"] },
   { label: "Inventory", path: "/finance?tab=inventory", icon: "inventory", roles: ["finance_accounts_manager", "fin"] },
   { label: "Bank & Recon.", path: "/finance?tab=banking", icon: "finance", roles: ["finance_accounts_manager", "fin"] },
+  { label: "Expenditure", path: "/finance?tab=expenditure", icon: "fin_expenditure", roles: ["finance_accounts_manager", "fin"] },
   { label: "Reports", path: "/finance?tab=reports", icon: "reports", roles: ["finance_accounts_manager", "fin"] },
   { label: "User Guide", path: "/finance?tab=guide", icon: "fin_guide", roles: ["finance_accounts_manager", "fin"] },
   { label: "Check-In & Attendance", path: "/check-in", icon: "attendance", roles: allStaffRoles.filter((r) => r !== "hr") },

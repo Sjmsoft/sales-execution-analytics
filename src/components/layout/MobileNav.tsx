@@ -28,6 +28,7 @@ import {
   Store,
   Target,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
@@ -127,10 +128,11 @@ export default function MobileNav({
                 { label: "Purchase Orders", path: "/finance?tab=purchase_orders", icon: ShoppingBag, badge: null },
                 { label: "Inventory", path: "/finance?tab=inventory", icon: Boxes, badge: null },
                 { label: "Bank & Recon.", path: "/finance?tab=banking", icon: Landmark, badge: null },
+                { label: "Expenditure", path: "/finance?tab=expenditure", icon: Wallet, badge: null },
                 { label: "Reports", path: "/finance?tab=reports", icon: BarChart3, badge: null },
                 { label: "User Guide", path: "/finance?tab=guide", icon: BookOpen, badge: null },
                 { label: "Notifications Hub", path: "/notifications", icon: Bell, badge: unreadNotifCount > 0 ? `${unreadNotifCount}` : null },
-                { label: "Account & Password", path: "/settings?tab=security", icon: Settings, badge: null },
+                { label: "Settings", path: "/settings?tab=security", icon: Settings, badge: null },
               ],
             },
           ]
@@ -188,7 +190,7 @@ export default function MobileNav({
               items: [
                 { label: "Field Team Directory", path: "/staff", icon: Users, badge: null },
                 {
-                  label: isAdmin ? "System Settings" : "Account & Password",
+                  label: isAdmin ? "System Settings" : "Settings",
                   path: isAdmin ? "/settings" : "/settings?tab=security",
                   icon: Settings,
                   badge: null,
@@ -201,7 +203,7 @@ export default function MobileNav({
               title: "Account & Security",
               items: [
                 {
-                  label: "Account & Password",
+                  label: "Settings",
                   path: "/settings?tab=security",
                   icon: Settings,
                   badge: null,

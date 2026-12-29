@@ -32,6 +32,7 @@ import {
   Target,
   Users,
   UsersRound,
+  Wallet,
   X,
 } from "lucide-react";
 import type { NavigationItem } from "../../config/navigation";
@@ -67,6 +68,7 @@ const navigationIcons: Record<string, LucideIcon> = {
   fin_invoicing: FileText,
   fin_credit_notes: FileMinus2,
   fin_po: ShoppingBag,
+  fin_expenditure: Wallet,
   fin_guide: BookOpen,
   messages: MessageSquare,
   attendance: ClipboardCheck,
@@ -112,6 +114,7 @@ const navigationGroups: NavigationGroup[] = [
       "/finance?tab=purchase_orders",
       "/finance?tab=inventory",
       "/finance?tab=banking",
+      "/finance?tab=expenditure",
       "/finance?tab=reports",
       "/finance?tab=guide",
     ],
@@ -253,7 +256,7 @@ export default function Sidebar({
         })
         .map((item) => {
           if (item.path === "/settings" && !isAdmin) {
-            return { ...item, label: "Account & Password" };
+            return { ...item, label: "Settings" };
           }
           if (item.path === "/" && isTMM) {
             return { ...item, label: "TMM Dashboard" };

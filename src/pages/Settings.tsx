@@ -1035,7 +1035,11 @@ export default function Settings() {
             <div className="settings-section-content">
               <div className="settings-section-titles" style={{ marginBottom: '1.5rem' }}>
                 <h3 className="settings-section-title">Profile Information</h3>
-                <p className="settings-section-subtitle">Name, email, and contact details</p>
+                <p className="settings-section-subtitle">
+                  {isAdmin
+                    ? "Name, email, and contact details"
+                    : "Read-only profile details. Contact an Administrator to request updates."}
+                </p>
               </div>
           <div className="settings-form">
             <div className="settings-form-grid">
@@ -1045,7 +1049,10 @@ export default function Settings() {
                   id="sett-name"
                   type="text"
                   value={profileName}
+                  readOnly={!isAdmin}
+                  className={!isAdmin ? "settings-field--readonly" : undefined}
                   onChange={(e) => {
+                    if (!isAdmin) return;
                     setProfileName(e.target.value);
                     setProfileSave("idle");
                   }}
@@ -1058,7 +1065,10 @@ export default function Settings() {
                   id="sett-phone"
                   type="tel"
                   value={profilePhone ?? ""}
+                  readOnly={!isAdmin}
+                  className={!isAdmin ? "settings-field--readonly" : undefined}
                   onChange={(e) => {
+                    if (!isAdmin) return;
                     setProfilePhone(e.target.value);
                     setProfileSave("idle");
                   }}
@@ -1071,7 +1081,10 @@ export default function Settings() {
                   id="sett-email"
                   type="email"
                   value={profileEmail}
+                  readOnly={!isAdmin}
+                  className={!isAdmin ? "settings-field--readonly" : undefined}
                   onChange={(e) => {
+                    if (!isAdmin) return;
                     setProfileEmail(e.target.value);
                     setProfileSave("idle");
                   }}
@@ -1102,18 +1115,20 @@ export default function Settings() {
               )}
             </div>
           </div>
-          <SaveBar
-            state={profileSave}
-            dirty={isProfileDirty}
-            saveLabel="Save profile changes"
-            onSave={saveProfile}
-            onReset={() => {
-              setProfileName(staff?.name ?? "");
-              setProfilePhone(staff?.phone ?? "");
-              setProfileEmail(user?.email ?? "");
-              setProfileSave("idle");
-            }}
-          />
+          {isAdmin && (
+            <SaveBar
+              state={profileSave}
+              dirty={isProfileDirty}
+              saveLabel="Save profile changes"
+              onSave={saveProfile}
+              onReset={() => {
+                setProfileName(staff?.name ?? "");
+                setProfilePhone(staff?.phone ?? "");
+                setProfileEmail(user?.email ?? "");
+                setProfileSave("idle");
+              }}
+            />
+          )}
             </div>
           )}
 
