@@ -4,6 +4,7 @@ import {
   Activity,
   AlertCircle,
   Calendar,
+  Filter,
   Users,
   TrendingUp,
 } from "lucide-react";
@@ -24,7 +25,8 @@ import {
   type TeamMemberComparison,
   type SalesTargetSummary,
 } from "../services/teamActivityService";
-import { getUserScope } from "../services/dataScopeService";
+import { getUserScope, filterStaffByScope } from "../services/dataScopeService";
+import { loadUserAccounts } from "../services/userManagementService";
 
 import TeamActivityHeader from "../components/team-activity/TeamActivityHeader";
 import TeamActivityKpiCards from "../components/team-activity/TeamActivityKpiCards";
@@ -41,7 +43,8 @@ export default function TeamActivity() {
   const userScope = useMemo(() => getUserScope(staff, role), [staff, role]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("activity");
-  const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const visibleLoading = useMinimumLoading(loading, 600);
 
@@ -113,13 +116,53 @@ export default function TeamActivity() {
     }
   }, [filters, userScope]);
 
+  // Load lightweight filter options (regions & member names) without fetching activity data
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    let active = true;
+    loadUserAccounts()
+      .then((allUsers) => {
+        if (!active) return;
+        const scoped = filterStaffByScope(allUsers, userScope);
+        const regSet = new Set<string>(["All Regions"]);
+        const nameSet = new Set<string>(["All Members"]);
+        scoped.forEach((u) => {
+          if (u.name?.trim()) nameSet.add(u.name.trim());
+          if (u.region?.trim()) {
+            u.region.split(/[|,]/).forEach((r) => {
+              const t = r.trim();
+              if (t && !["all region", "all regions", "unassigned"].includes(t.toLowerCase())) {
+                regSet.add(t);
+              }
+            });
+          }
+          if (Array.isArray(u.assigned_regions)) {
+            u.assigned_regions.forEach((r) => {
+              const t = String(r || "").trim();
+              if (t && !["all region", "all regions", "unassigned"].includes(t.toLowerCase())) {
+                regSet.add(t);
+              }
+            });
+          }
+        });
+        setRegions(Array.from(regSet).sort((a, b) => (a === "All Regions" ? -1 : b === "All Regions" ? 1 : a.localeCompare(b))));
+        setStaffNames(Array.from(nameSet).sort((a, b) => (a === "All Members" ? -1 : b === "All Members" ? 1 : a.localeCompare(b))));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [userScope]);
 
-  // Handle filter changes
+  // Only fetch heavy activity data after the user selects a filter or clicks Load/Refresh
+  useEffect(() => {
+    if (!hasLoaded) return;
+    void loadData();
+  }, [hasLoaded, loadData]);
+
+  // Handle filter changes — triggers data load on first selection
   const handleFilterChange = (newFilters: Partial<TeamFilterOptions>) => {
     setFilters((prev) => ({ ...prev, ...newFilters }));
+    setHasLoaded(true);
   };
 
   const hasCustomFilters =
@@ -137,6 +180,7 @@ export default function TeamActivity() {
       activityType: "All Types",
       dateRange: "30d",
     });
+    setHasLoaded(false);
   };
 
   // Export handling
@@ -167,8 +211,11 @@ export default function TeamActivity() {
         staffNames={staffNames}
         activeMembersCount={metrics.activeMembersCount}
         dateRangeLabel={metrics.dateRangeLabel}
-        onRefresh={loadData}
-        onResetFilters={hasCustomFilters ? handleResetFilters : undefined}
+        onRefresh={() => {
+          setHasLoaded(true);
+          void loadData();
+        }}
+        onResetFilters={hasCustomFilters || hasLoaded ? handleResetFilters : undefined}
         loading={loading}
         onExport={handleExport}
       />
@@ -213,85 +260,147 @@ export default function TeamActivity() {
         </div>
       )}
 
-      {/* 2. Top 4 KPI Metric Cards (Only shown when not in sales target tab or always visible for high-level context) */}
-      {activeTab !== "sales" && (
-        <TeamActivityKpiCards metrics={metrics} loading={loading} />
-      )}
-
-      {/* 3. Navigation Tabs */}
-      <div className="ta-tabs-nav">
-        <button
-          type="button"
-          className={`ta-tab-btn ${activeTab === "activity" ? "active" : ""}`}
-          onClick={() => setActiveTab("activity")}
+      {!hasLoaded ? (
+        <div
+          style={{
+            background: "#ffffff",
+            border: "1px dashed #cbd5e1",
+            borderRadius: 16,
+            padding: "48px 24px",
+            textAlign: "center",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 12,
+          }}
         >
-          <Activity size={15} />
-          <span>Activity Summary</span>
-        </button>
-
-        <button
-          type="button"
-          className={`ta-tab-btn ${activeTab === "daily" ? "active" : ""}`}
-          onClick={() => setActiveTab("daily")}
-        >
-          <Calendar size={15} />
-          <span>Daily Activity</span>
-        </button>
-
-        <button
-          type="button"
-          className={`ta-tab-btn ${activeTab === "comparison" ? "active" : ""}`}
-          onClick={() => setActiveTab("comparison")}
-        >
-          <Users size={15} />
-          <span>Team Comparison</span>
-        </button>
-
-        <button
-          type="button"
-          className={`ta-tab-btn ${activeTab === "sales" ? "active" : ""}`}
-          onClick={() => setActiveTab("sales")}
-        >
-          <TrendingUp size={15} />
-          <span>Sales Summary</span>
-        </button>
-      </div>
-
-      {/* 4. Tab Views Content */}
-      {visibleLoading ? (
-        <LogoLoader
-          variant="section"
-          message="Loading team activity"
-          hint="Aggregating rep visits, check-ins, and daily schedules"
-        />
+          <div
+            style={{
+              width: 52,
+              height: 52,
+              borderRadius: 14,
+              background: "#ecfdf5",
+              color: "#047857",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Filter size={24} />
+          </div>
+          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: "#0f172a" }}>
+            Select filters to view team activity
+          </h3>
+          <p style={{ margin: 0, maxWidth: 460, fontSize: 13.5, color: "#64748b", lineHeight: 1.5 }}>
+            Choose a region, team member, activity type, or date range above to load KPIs and activity logs.
+          </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center", marginTop: 6 }}>
+            <button
+              type="button"
+              onClick={() => handleFilterChange({ dateRange: "today" })}
+              style={{ padding: "9px 16px", borderRadius: 9, border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: 13, fontWeight: 600, cursor: "pointer" }}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => handleFilterChange({ dateRange: "7d" })}
+              style={{ padding: "9px 16px", borderRadius: 9, border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: 13, fontWeight: 600, cursor: "pointer" }}
+            >
+              Last 7 Days
+            </button>
+            <button
+              type="button"
+              onClick={() => setHasLoaded(true)}
+              style={{ padding: "9px 18px", borderRadius: 9, border: 0, background: "#047857", color: "#ffffff", fontSize: 13, fontWeight: 700, cursor: "pointer" }}
+            >
+              Load Last 30 Days
+            </button>
+          </div>
+        </div>
       ) : (
         <>
-          {activeTab === "activity" && (
-            <TabActivitySummary
-              activities={activities}
-              onSelectActivity={(act) => setSelectedActivity(act)}
-            />
+          {/* 2. Top 4 KPI Metric Cards (Only shown when not in sales target tab or always visible for high-level context) */}
+          {activeTab !== "sales" && (
+            <TeamActivityKpiCards metrics={metrics} loading={loading} />
           )}
 
-          {activeTab === "daily" && (
-            <TabDailyActivity dailySummaries={dailySummaries} />
-          )}
+          {/* 3. Navigation Tabs */}
+          <div className="ta-tabs-nav">
+            <button
+              type="button"
+              className={`ta-tab-btn ${activeTab === "activity" ? "active" : ""}`}
+              onClick={() => setActiveTab("activity")}
+            >
+              <Activity size={15} />
+              <span>Activity Summary</span>
+            </button>
 
-          {activeTab === "comparison" && (
-            <TabTeamComparison
-              teamMembers={teamMembers}
-              onSelectMember={(member) => {
-                handleFilterChange({ memberId: member.name });
-                setActiveTab("activity");
-              }}
-            />
-          )}
+            <button
+              type="button"
+              className={`ta-tab-btn ${activeTab === "daily" ? "active" : ""}`}
+              onClick={() => setActiveTab("daily")}
+            >
+              <Calendar size={15} />
+              <span>Daily Activity</span>
+            </button>
 
-          {activeTab === "sales" && (
-            <TabSalesSummary
-              salesSummaries={salesSummaries}
-              metrics={metrics}
+            <button
+              type="button"
+              className={`ta-tab-btn ${activeTab === "comparison" ? "active" : ""}`}
+              onClick={() => setActiveTab("comparison")}
+            >
+              <Users size={15} />
+              <span>Team Comparison</span>
+            </button>
+
+            <button
+              type="button"
+              className={`ta-tab-btn ${activeTab === "sales" ? "active" : ""}`}
+              onClick={() => setActiveTab("sales")}
+            >
+              <TrendingUp size={15} />
+              <span>Sales Summary</span>
+            </button>
+          </div>
+
+          {/* 4. Tab Views Content */}
+          {visibleLoading ? (
+            <LogoLoader
+              variant="section"
+              message="Loading team activity"
+              hint="Aggregating rep visits, check-ins, and daily schedules"
             />
+          ) : (
+            <>
+              {activeTab === "activity" && (
+                <TabActivitySummary
+                  activities={activities}
+                  onSelectActivity={(act) => setSelectedActivity(act)}
+                />
+              )}
+
+              {activeTab === "daily" && (
+                <TabDailyActivity dailySummaries={dailySummaries} />
+              )}
+
+              {activeTab === "comparison" && (
+                <TabTeamComparison
+                  teamMembers={teamMembers}
+                  onSelectMember={(member) => {
+                    handleFilterChange({ memberId: member.name });
+                    setActiveTab("activity");
+                  }}
+                />
+              )}
+
+              {activeTab === "sales" && (
+                <TabSalesSummary
+                  salesSummaries={salesSummaries}
+                  metrics={metrics}
+                />
+              )}
+            </>
           )}
         </>
       )}

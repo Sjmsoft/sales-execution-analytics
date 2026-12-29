@@ -77,10 +77,11 @@ export const navigationItems: NavigationItem[] = [
   { label: "Targets", path: "/targets", icon: "targets", roles: baAllowedRoles },
   { label: "Outlets", path: "/outlets", icon: "outlets", roles: generalStaffRoles },
   { label: "Inventory", path: "/inventory", icon: "inventory", roles: ["administrator", "admin", "national_sales_manager", "nsm", "finance_accounts_manager", "fin"] },
+  { label: "POSM Materials", path: "/posm", icon: "posm", roles: ["administrator", "admin", "national_sales_manager", "nsm", "trade_marketing_manager", "tmm"] },
   { label: "Outlet Visits History", path: "/visits", icon: "visits", roles: allStaffRoles },
-  { label: "Reports", path: "/reports", icon: "reports", roles: generalStaffRoles },
+  { label: "Reports", path: "/reports", icon: "reports", roles: generalStaffRoles.filter((r) => r !== "trade_marketing_manager" && r !== "tmm") },
 
-  { label: "Field Team Performance", path: "/reports/field-performance", icon: "users", roles: generalStaffRoles },
+  { label: "Field Team Performance", path: "/reports/field-performance", icon: "users", roles: generalStaffRoles.filter((r) => r !== "trade_marketing_manager" && r !== "tmm") },
   { label: "Team", path: "/staff", icon: "team", roles: generalStaffRoles },
   { label: "Team Activity", path: "/visits/activity", icon: "activity", roles: generalStaffRoles },
   { label: "Work Schedules", path: "/settings?tab=workSchedules", icon: "schedules", roles: executiveRoles },

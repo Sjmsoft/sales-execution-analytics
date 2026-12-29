@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import {
   Activity,
   Camera,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   ExternalLink,
   ImagePlus,
   Loader2,
   MapPin,
-  MapPinPlus,
   MessageCircle,
   Search,
   Send,
@@ -64,7 +61,6 @@ function getOutletRegionLabel(outlet: Outlet): string {
 
 export default function TmmDashboard() {
   const { staff, role } = useAuth();
-  const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
 
@@ -78,9 +74,6 @@ export default function TmmDashboard() {
   // Filters
   const [selectedRegion, setSelectedRegion] = useState("ALL");
   const [baSearch, setBaSearch] = useState("");
-  const [outletSearch, setOutletSearch] = useState("");
-  const [outletPage, setOutletPage] = useState(1);
-  const [outletPageSize, setOutletPageSize] = useState(12);
 
   // Quick Photo Capture Form
   const [photoOutletId, setPhotoOutletId] = useState("");
@@ -163,50 +156,14 @@ export default function TmmDashboard() {
 
   // Filtered outlets
   const filteredOutlets = useMemo(() => {
-    const q = outletSearch.trim().toLowerCase();
     return outlets.filter((o) => {
       const reg = getOutletRegionLabel(o);
       if (selectedRegion !== "ALL" && reg.toLowerCase() !== selectedRegion.toLowerCase()) {
         return false;
       }
-      if (!q) return true;
-      return (
-        (o.name || "").toLowerCase().includes(q) ||
-        reg.toLowerCase().includes(q) ||
-        (o.address || "").toLowerCase().includes(q)
-      );
+      return true;
     });
-  }, [outlets, selectedRegion, outletSearch]);
-
-  // Reset outlets pagination when filter/search/page size changes
-  useEffect(() => {
-    setOutletPage(1);
-  }, [selectedRegion, outletSearch, outletPageSize]);
-
-  const totalOutletPages = Math.max(1, Math.ceil(filteredOutlets.length / outletPageSize));
-  const safeOutletPage = Math.min(outletPage, totalOutletPages);
-  const outletStartIdx = (safeOutletPage - 1) * outletPageSize;
-  const paginatedOutlets = useMemo(
-    () => filteredOutlets.slice(outletStartIdx, outletStartIdx + outletPageSize),
-    [filteredOutlets, outletStartIdx, outletPageSize]
-  );
-
-  // Build compact page button list (e.g. 1 ... 4 5 6 ... 48)
-  const visiblePageNumbers = useMemo(() => {
-    const pages: (number | "ellipsis")[] = [];
-    if (totalOutletPages <= 7) {
-      for (let i = 1; i <= totalOutletPages; i++) pages.push(i);
-      return pages;
-    }
-    pages.push(1);
-    if (safeOutletPage > 3) pages.push("ellipsis");
-    const start = Math.max(2, safeOutletPage - 1);
-    const end = Math.min(totalOutletPages - 1, safeOutletPage + 1);
-    for (let i = start; i <= end; i++) pages.push(i);
-    if (safeOutletPage < totalOutletPages - 2) pages.push("ellipsis");
-    pages.push(totalOutletPages);
-    return pages;
-  }, [totalOutletPages, safeOutletPage]);
+  }, [outlets, selectedRegion]);
 
   // All active BAs with today's activity summary
   const baMonitorRows = useMemo(() => {
@@ -987,211 +944,6 @@ export default function TmmDashboard() {
       {/* ── Row 3: External WhatsApp Numbers (TMM, NSM, HR & Admin) ── */}
       <ExternalWhatsAppContactsPanel compact />
 
-      {/* ── Row 4: Outlets Directory Snapshot (Quick Check-In) ── */}
-      <section style={cardStyle}>
-        <div style={cardHeaderStyle}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ ...iconBoxStyle, background: "#fffbeb", color: "#d97706" }}>
-              <Store size={18} />
-            </div>
-            <div>
-              <h2 style={cardTitleStyle}>All Outlets &amp; Regions</h2>
-              <p style={cardSubStyle}>Quick access to check in to any outlet via Outlet Trade Visits</p>
-            </div>
-          </div>
-          <Link to="/outlets" style={{ fontSize: 12.5, fontWeight: 700, color: "#7c3aed", textDecoration: "none" }}>
-            Open Directory →
-          </Link>
-        </div>
-
-        <div style={{ position: "relative", marginBottom: 10, maxWidth: 380 }}>
-          <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }} />
-          <input
-            type="text"
-            value={outletSearch}
-            onChange={(e) => setOutletSearch(e.target.value)}
-            placeholder="Search outlets by name, region, or address..."
-            style={{ ...inputStyle, paddingLeft: 32 }}
-          />
-        </div>
-
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#64748b", fontSize: 11.5, textTransform: "uppercase" }}>
-                <th style={{ padding: "8px 10px" }}>Outlet</th>
-                <th style={{ padding: "8px 10px" }}>Region</th>
-                <th style={{ padding: "8px 10px" }}>Address</th>
-                <th style={{ padding: "8px 10px", textAlign: "right" }}>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paginatedOutlets.map((o) => (
-                <tr key={o.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                  <td style={{ padding: "10px", fontWeight: 600, color: "#0f172a" }}>{o.name}</td>
-                  <td style={{ padding: "10px", color: "#475569" }}>{getOutletRegionLabel(o)}</td>
-                  <td style={{ padding: "10px", color: "#64748b", maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {o.address || "—"}
-                  </td>
-                  <td style={{ padding: "10px", textAlign: "right" }}>
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/visits/check-in?outletId=${encodeURIComponent(o.id)}`)}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 5,
-                        padding: "6px 10px",
-                        borderRadius: 7,
-                        border: "none",
-                        background: "#f5f3ff",
-                        color: "#6d28d9",
-                        fontSize: 12,
-                        fontWeight: 700,
-                        cursor: "pointer",
-                      }}
-                    >
-                      <MapPinPlus size={13} />
-                      <span>Check In</span>
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {filteredOutlets.length === 0 && (
-                <tr>
-                  <td colSpan={4} style={{ padding: 20, textAlign: "center", color: "#94a3b8" }}>
-                    No outlets match your filter.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination Bar */}
-        {filteredOutlets.length > 0 && (
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              paddingTop: 14,
-              marginTop: 4,
-              borderTop: "1px solid #f1f5f9",
-              fontSize: 12.5,
-              color: "#64748b",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <span>
-                Showing <strong style={{ color: "#0f172a" }}>{outletStartIdx + 1}</strong>–
-                <strong style={{ color: "#0f172a" }}>
-                  {Math.min(outletStartIdx + outletPageSize, filteredOutlets.length)}
-                </strong>{" "}
-                of <strong style={{ color: "#0f172a" }}>{filteredOutlets.length}</strong> outlets
-              </span>
-              <select
-                value={outletPageSize}
-                onChange={(e) => setOutletPageSize(Number(e.target.value))}
-                aria-label="Outlets per page"
-                style={{
-                  padding: "4px 8px",
-                  borderRadius: 7,
-                  border: "1px solid #cbd5e1",
-                  background: "#ffffff",
-                  fontSize: 12,
-                  color: "#334155",
-                  fontWeight: 600,
-                }}
-              >
-                <option value={12}>12 / page</option>
-                <option value={25}>25 / page</option>
-                <option value={50}>50 / page</option>
-              </select>
-            </div>
-
-            {totalOutletPages > 1 && (
-              <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  disabled={safeOutletPage <= 1}
-                  onClick={() => setOutletPage((p) => Math.max(1, p - 1))}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    padding: "6px 10px",
-                    borderRadius: 7,
-                    border: "1px solid #e2e8f0",
-                    background: safeOutletPage <= 1 ? "#f8fafc" : "#ffffff",
-                    color: safeOutletPage <= 1 ? "#94a3b8" : "#334155",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: safeOutletPage <= 1 ? "not-allowed" : "pointer",
-                  }}
-                >
-                  <ChevronLeft size={14} />
-                  <span>Prev</span>
-                </button>
-
-                {visiblePageNumbers.map((item, idx) =>
-                  item === "ellipsis" ? (
-                    <span key={`el-${idx}`} style={{ padding: "0 4px", color: "#94a3b8" }}>
-                      …
-                    </span>
-                  ) : (
-                    <button
-                      key={item}
-                      type="button"
-                      onClick={() => setOutletPage(item)}
-                      style={{
-                        minWidth: 30,
-                        height: 30,
-                        padding: "0 8px",
-                        borderRadius: 7,
-                        border: item === safeOutletPage ? "none" : "1px solid #e2e8f0",
-                        background: item === safeOutletPage ? "#7c3aed" : "#ffffff",
-                        color: item === safeOutletPage ? "#ffffff" : "#334155",
-                        fontSize: 12,
-                        fontWeight: item === safeOutletPage ? 700 : 600,
-                        cursor: "pointer",
-                      }}
-                      aria-current={item === safeOutletPage ? "page" : undefined}
-                    >
-                      {item}
-                    </button>
-                  )
-                )}
-
-                <button
-                  type="button"
-                  disabled={safeOutletPage >= totalOutletPages}
-                  onClick={() => setOutletPage((p) => Math.min(totalOutletPages, p + 1))}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    padding: "6px 10px",
-                    borderRadius: 7,
-                    border: "1px solid #e2e8f0",
-                    background: safeOutletPage >= totalOutletPages ? "#f8fafc" : "#ffffff",
-                    color: safeOutletPage >= totalOutletPages ? "#94a3b8" : "#334155",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: safeOutletPage >= totalOutletPages ? "not-allowed" : "pointer",
-                  }}
-                >
-                  <span>Next</span>
-                  <ChevronRight size={14} />
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
       {/* ── WhatsApp Group Settings Modal ── */}
       {waModalOpen && (
         <div
@@ -1451,26 +1203,6 @@ function TmmDashboardSkeleton() {
                 <Skeleton width="100%" height={30} borderRadius={8} />
               </div>
             </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Row 3: Outlets Table Skeleton */}
-      <section style={cardStyle}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 14 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flex: 1 }}>
-            <Skeleton width={38} height={38} borderRadius={10} />
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <Skeleton width={180} height={16} borderRadius={5} />
-              <Skeleton width={260} height={12} borderRadius={4} />
-            </div>
-          </div>
-          <Skeleton width={110} height={14} borderRadius={5} />
-        </div>
-        <Skeleton width="100%" height={36} borderRadius={8} style={{ maxWidth: 380, marginBottom: 12 }} />
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {Array.from({ length: 4 }).map((_, idx) => (
-            <Skeleton key={idx} width="100%" height={40} borderRadius={8} />
           ))}
         </div>
       </section>

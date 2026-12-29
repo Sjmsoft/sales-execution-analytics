@@ -18,6 +18,7 @@ import {
   LogOut,
   MapPin,
   MapPinPlus,
+  Megaphone,
   MessageSquare,
   Plus,
   Search,
@@ -34,6 +35,7 @@ import { getUnreadNotificationsCount, subscribeNotifications } from "../../servi
 import { getUnreadMessagesCount, messagingEvents } from "../../services/messagingService";
 import {
   canAccessInventory,
+  canAccessPosm,
   getEffectiveRoleKey,
   isAdminRole,
   isBrandAmbassadorRole,
@@ -96,6 +98,7 @@ export default function MobileNav({
   const isBA = isFieldBaOrVsrRole(staff, role);
   const isOnlyBA = isBrandAmbassadorRole(staff, role);
   const hasInventoryAccess = canAccessInventory(staff, role);
+  const hasPosmAccess = canAccessPosm(staff, role);
   const isVsr = isVsrRole(staff, role);
   const isAttendanceExcluded =
     isTMM ||
@@ -153,6 +156,7 @@ export default function MobileNav({
           },
           ...(!isBA ? [{ label: "Outlets Directory", path: "/outlets", icon: Store, badge: null }] : []),
           ...(hasInventoryAccess ? [{ label: "Inventory Control", path: "/inventory", icon: Boxes, badge: "Admin" }] : []),
+          ...(hasPosmAccess ? [{ label: "POSM Materials", path: "/posm", icon: Megaphone, badge: "TMM" }] : []),
           { label: "Sales Transactions", path: "/sales", icon: ShoppingCart, badge: null },
           ...(!isTMM ? [{ label: "Record New Sale", path: "/sales/new", icon: Plus, badge: "Action" }] : []),
           { label: "Sales Targets", path: "/targets", icon: Target, badge: null },
@@ -163,8 +167,12 @@ export default function MobileNav({
             {
               title: "Analytics & Performance",
               items: [
-                { label: "Performance Reports", path: "/reports", icon: BarChart3, badge: null },
-                { label: "Field Team Performance", path: "/reports/field-performance", icon: Users, badge: null },
+                ...(!isTMM
+                  ? [
+                      { label: "Performance Reports", path: "/reports", icon: BarChart3, badge: null },
+                      { label: "Field Team Performance", path: "/reports/field-performance", icon: Users, badge: null },
+                    ]
+                  : []),
                 { label: "Team Activity", path: "/visits/activity", icon: Gauge, badge: "Live" },
               ],
             },
@@ -195,7 +203,7 @@ export default function MobileNav({
             },
           ]),
     ],
-    [isAdmin, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess],
+    [isAdmin, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess, hasPosmAccess],
   );
 
   // Filtered drawer items for search

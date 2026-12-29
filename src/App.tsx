@@ -16,6 +16,7 @@ import FinanceDashboard from "./pages/FinanceDashboard";
 import Sales from "./pages/Sales";
 import Outlets from "./pages/Outlets";
 import Inventory from "./pages/Inventory";
+import Posm from "./pages/Posm";
 import Visits from "./pages/Visits";
 import CheckIn from "./pages/CheckIn";
 import Targets from "./pages/Targets";
@@ -37,6 +38,7 @@ import AppLayout from "./components/layout/AppLayout";
 import ProtectedRoute from "./routes/ProtectedRoute";
 import {
   canAccessInventory,
+  canAccessPosm,
   isBrandAmbassadorRole,
   isExecutiveRole,
   isFieldBaOrVsrRole,
@@ -70,6 +72,21 @@ function InventoryRoute({ children }: { children: React.ReactNode }) {
   }
   if (isTradeMarketingManagerRole(staff, role)) {
     return <Navigate to="/tmm-dashboard" replace />;
+  }
+  if (isFieldBaOrVsrRole(staff, role)) {
+    return <Navigate to="/check-in" replace />;
+  }
+  return <Navigate to="/" replace />;
+}
+
+function PosmRoute({ children }: { children: React.ReactNode }) {
+  const { staff, role, loading } = useAuth();
+  if (loading) return null;
+  if (canAccessPosm(staff, role)) {
+    return <>{children}</>;
+  }
+  if (isFinanceManagerRole(staff, role)) {
+    return <Navigate to="/finance" replace />;
   }
   if (isFieldBaOrVsrRole(staff, role)) {
     return <Navigate to="/check-in" replace />;
@@ -117,6 +134,18 @@ function NonFinanceRoute({ children }: { children: React.ReactNode }) {
   if (loading) return null;
   if (isFinanceManagerRole(staff, role)) {
     return <Navigate to="/finance" replace />;
+  }
+  return <>{children}</>;
+}
+
+function ReportsRoute({ children }: { children: React.ReactNode }) {
+  const { staff, role, loading } = useAuth();
+  if (loading) return null;
+  if (isFieldBaOrVsrRole(staff, role)) {
+    return <Navigate to="/check-in" replace />;
+  }
+  if (isTradeMarketingManagerRole(staff, role)) {
+    return <Navigate to="/" replace />;
   }
   return <>{children}</>;
 }
@@ -335,6 +364,16 @@ function ApplicationRoutes() {
                   }
                 />
 
+                {/* Point of Sales Materials (POSM): TMM, Admin & NSM only */}
+                <Route
+                  path="/posm"
+                  element={
+                    <PosmRoute>
+                      <Posm />
+                    </PosmRoute>
+                  }
+                />
+
                 {/* Visits / Attendance History */}
                 <Route
                   path="/visits"
@@ -350,17 +389,17 @@ function ApplicationRoutes() {
                 <Route
                   path="/reports"
                   element={
-                    <BaRestrictedRoute>
+                    <ReportsRoute>
                       <Reports />
-                    </BaRestrictedRoute>
+                    </ReportsRoute>
                   }
                 />
                 <Route
                   path="/reports/field-performance"
                   element={
-                    <BaRestrictedRoute>
+                    <ReportsRoute>
                       <FieldPerformance />
-                    </BaRestrictedRoute>
+                    </ReportsRoute>
                   }
                 />
 

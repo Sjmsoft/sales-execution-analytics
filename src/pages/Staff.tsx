@@ -92,7 +92,8 @@ export default function Staff() {
   const userScope = useMemo(() => getUserScope(staff, role), [staff, role]);
 
   const navigate = useNavigate();
-  const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState("");
   const visibleLoading = useMinimumLoading(loading, 600);
@@ -346,9 +347,11 @@ export default function Staff() {
     [userScope]
   );
 
+  // Only load directory data when user explicitly chooses to load or clicks refresh
   useEffect(() => {
+    if (!hasLoaded) return;
     void loadData(false);
-  }, [loadData]);
+  }, [hasLoaded, loadData]);
 
   // Filter dropdown options
   const roles = useMemo(() => {
@@ -519,9 +522,15 @@ export default function Staff() {
           <button
             type="button"
             className={`ta-btn-refresh ${refreshing ? "spinning" : ""}`}
-            onClick={() => void loadData(true)}
+            onClick={() => {
+              if (!hasLoaded) {
+                setHasLoaded(true);
+              } else {
+                void loadData(true);
+              }
+            }}
             disabled={refreshing || loading}
-            title="Refresh live directory data"
+            title="Load / refresh live directory data"
             aria-label="Refresh directory"
           >
             <RefreshCw size={15} />
@@ -592,6 +601,75 @@ export default function Staff() {
         </div>
       )}
 
+      {!hasLoaded ? (
+        <div
+          style={{
+            background: "#ffffff",
+            border: "1px dashed #cbd5e1",
+            borderRadius: 16,
+            padding: "48px 24px",
+            textAlign: "center",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
+          <div
+            style={{
+              width: 52,
+              height: 52,
+              borderRadius: 14,
+              background: "#ecfdf5",
+              color: "#047857",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Users size={24} />
+          </div>
+          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: "#0f172a" }}>
+            Choose which team members to load
+          </h3>
+          <p style={{ margin: 0, maxWidth: 460, fontSize: 13.5, color: "#64748b", lineHeight: 1.5 }}>
+            Select an option below to load field team KPIs, visits, and sales contribution.
+          </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center", marginTop: 6 }}>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter("active");
+                setHasLoaded(true);
+              }}
+              style={{ padding: "9px 18px", borderRadius: 9, border: 0, background: "#047857", color: "#ffffff", fontSize: 13, fontWeight: 700, cursor: "pointer" }}
+            >
+              Load Active Staff
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter("all");
+                setHasLoaded(true);
+              }}
+              style={{ padding: "9px 16px", borderRadius: 9, border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: 13, fontWeight: 600, cursor: "pointer" }}
+            >
+              Load All Staff
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter("inactive");
+                setHasLoaded(true);
+              }}
+              style={{ padding: "9px 16px", borderRadius: 9, border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: 13, fontWeight: 600, cursor: "pointer" }}
+            >
+              Inactive Only
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
       {/* ── 2. TOP 4 OVERVIEW KPI CARDS (Filter-Aware) ── */}
       <div className="ta-kpi-grid">
         {/* Active staff */}
@@ -1122,6 +1200,8 @@ export default function Staff() {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

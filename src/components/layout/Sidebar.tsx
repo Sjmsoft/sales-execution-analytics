@@ -20,6 +20,7 @@ import {
   LogOut,
   MapPin,
   MapPinPlus,
+  Megaphone,
   ChartNoAxesCombined,
   MessageSquare,
   Network,
@@ -41,6 +42,7 @@ import { getUnreadNotificationsCount, subscribeNotifications } from "../../servi
 import { getUnreadMessagesCount, messagingEvents } from "../../services/messagingService";
 import {
   canAccessInventory,
+  canAccessPosm,
   getEffectiveRoleKey,
   isAdminRole,
   isBrandAmbassadorRole,
@@ -71,6 +73,7 @@ const navigationIcons: Record<string, LucideIcon> = {
   targets: Target,
   outlets: Store,
   inventory: Boxes,
+  posm: Megaphone,
   visits: MapPin,
   log_visit: MapPinPlus,
   reports: BarChart3,
@@ -115,7 +118,7 @@ const navigationGroups: NavigationGroup[] = [
   {
     id: "execution",
     title: "Field & Trade",
-    paths: ["/sales", "/sales/tracker", "/targets", "/outlets", "/inventory", "/visits"],
+    paths: ["/sales", "/sales/tracker", "/targets", "/outlets", "/inventory", "/posm", "/visits"],
   },
   {
     id: "analytics",
@@ -173,6 +176,7 @@ export default function Sidebar({
   const isOnlyBA = isBrandAmbassadorRole(staff, role);
   const isVsr = isVsrRole(staff, role);
   const hasInventoryAccess = canAccessInventory(staff, role);
+  const hasPosmAccess = canAccessPosm(staff, role);
 
   // Filter items visible to this role
   const visibleItems = useMemo(
@@ -228,6 +232,14 @@ export default function Sidebar({
           if (item.path === "/inventory") {
             return hasInventoryAccess;
           }
+          // Point of Sales Materials (POSM): TMM, Admin & NSM only
+          if (item.path === "/posm") {
+            return hasPosmAccess;
+          }
+          // Sales & Performance Reports and Field Team Performance hidden from TMM role
+          if ((item.path === "/reports" || item.path === "/reports/field-performance") && isTMM) {
+            return false;
+          }
           if (item.path.startsWith("/settings/")) {
             return isAdmin;
           }
@@ -257,7 +269,7 @@ export default function Sidebar({
           }
           return item;
         }),
-    [roleKey, isAdmin, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, hasInventoryAccess]
+    [roleKey, isAdmin, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, hasInventoryAccess, hasPosmAccess]
   );
 
   // Filter items by search query if user is searching
