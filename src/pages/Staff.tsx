@@ -265,22 +265,34 @@ export default function Staff() {
             lastAct = "Inactive";
           }
 
-          // Clean territory / region list
-          const assignedList = Array.isArray(u.assigned_regions)
-            ? u.assigned_regions.map((r) => String(r || "").trim()).filter(Boolean)
-            : [];
-          const primaryRegion = (u.region || "").trim();
-          const combinedRegions = Array.from(
-            new Set(
-              [...assignedList, primaryRegion].filter(
-                (r) =>
-                  r &&
-                  !["all region", "all regions", "unassigned", "none", "null"].includes(
-                    r.toLowerCase()
-                  )
+          // Clean territory / region list (split pipe/comma-delimited strings and deduplicate case-insensitively)
+          const splitRegionTokens = (val?: string | null) =>
+            String(val || "")
+              .split(/[|,]/)
+              .map((r) => r.trim())
+              .filter(Boolean);
+
+          const rawRegionTokens = [
+            ...(Array.isArray(u.assigned_regions)
+              ? u.assigned_regions.flatMap((r) => splitRegionTokens(r))
+              : []),
+            ...splitRegionTokens(u.region),
+          ].filter(
+            (r) =>
+              !["all region", "all regions", "unassigned", "none", "null"].includes(
+                r.toLowerCase()
               )
-            )
           );
+
+          const seenRegions = new Set<string>();
+          const combinedRegions: string[] = [];
+          rawRegionTokens.forEach((r) => {
+            const key = r.toLowerCase();
+            if (!seenRegions.has(key)) {
+              seenRegions.add(key);
+              combinedRegions.push(r);
+            }
+          });
 
           const isNationalRole = ["administrator", "hr", "national_sales_manager"].includes(
             (u.role_key || "").toLowerCase()

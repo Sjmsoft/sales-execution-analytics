@@ -463,8 +463,8 @@ export function filterTargetsByScope(targets: TargetRecord[], scope: UserScope):
 
 /**
  * Filters Staff / User accounts based on role access rules:
- * - Admin, NSM, HR: all staff
- * - RSM, SE: staff belonging to their assigned regions
+ * - Admin, NSM, HR, TMM, FIN: all staff
+ * - RSM, SE: self + direct reports (matching User Management's reports_to_id hierarchy)
  * - BA, VSR: self only
  */
 export function filterStaffByScope<
@@ -474,6 +474,7 @@ export function filterStaffByScope<
     region?: string | null;
     assigned_regions?: string[] | null;
     email?: string | null;
+    reports_to_id?: string | null;
   }
 >(staffList: T[], scope: UserScope): T[] {
   if (scope.isNational) {
@@ -481,19 +482,10 @@ export function filterStaffByScope<
   }
 
   if (scope.isRegional) {
-    if (scope.assignedRegions.length === 0) {
-      return staffList.filter(
-        (s) => s.id === scope.staffId || normalize(s.name) === normalize(scope.staffName)
-      );
-    }
-
     return staffList.filter((s) => {
-      if (s.id && s.id === scope.staffId) return true;
-      if (s.name && normalize(s.name) === normalize(scope.staffName)) return true;
-      if (matchRegion(s.region, scope.assignedRegions)) return true;
-      if (Array.isArray(s.assigned_regions) && s.assigned_regions.some((r) => matchRegion(r, scope.assignedRegions))) {
-        return true;
-      }
+      if (s.id && scope.staffId && s.id === scope.staffId) return true;
+      if (s.name && scope.staffName && normalize(s.name) === normalize(scope.staffName)) return true;
+      if (s.reports_to_id && scope.staffId && s.reports_to_id === scope.staffId) return true;
       return false;
     });
   }
