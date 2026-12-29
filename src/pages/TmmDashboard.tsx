@@ -482,7 +482,7 @@ export default function TmmDashboard() {
       {/* ── Header Banner ── */}
       <div
         style={{
-          background: "linear-gradient(135deg, #4c1d95 0%, #6d28d9 55%, #065f46 100%)",
+          background: "linear-gradient(135deg, #064e3b 0%, #055a44 60%, #047857 100%)",
           borderRadius: 16,
           padding: "22px 24px",
           color: "#ffffff",
@@ -491,7 +491,7 @@ export default function TmmDashboard() {
           alignItems: "center",
           justifyContent: "space-between",
           gap: 16,
-          boxShadow: "0 10px 26px rgba(76, 29, 149, 0.2)",
+          boxShadow: "0 10px 26px rgba(6, 78, 59, 0.22)",
         }}
       >
         <div>
@@ -1325,7 +1325,7 @@ function TmmDashboardSkeleton() {
       {/* Header Banner Skeleton */}
       <div
         style={{
-          background: "linear-gradient(135deg, #4c1d95 0%, #6d28d9 55%, #065f46 100%)",
+          background: "linear-gradient(135deg, #064e3b 0%, #055a44 60%, #047857 100%)",
           borderRadius: 16,
           padding: "22px 24px",
           display: "flex",

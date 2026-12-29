@@ -1426,7 +1426,7 @@ export default function CheckIn() {
       </div>
 
       {/* ── My Work Schedule & Monthly Progress Card ── */}
-      {myScheduleProgress && (
+      {!isTmm && myScheduleProgress && (
         <section
           aria-label="My Work Schedule"
           style={{

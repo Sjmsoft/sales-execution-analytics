@@ -154,7 +154,7 @@ export default function MobileNav({
           ...(!isBA ? [{ label: "Outlets Directory", path: "/outlets", icon: Store, badge: null }] : []),
           ...(hasInventoryAccess ? [{ label: "Inventory Control", path: "/inventory", icon: Boxes, badge: "Admin" }] : []),
           { label: "Sales Transactions", path: "/sales", icon: ShoppingCart, badge: null },
-          { label: "Record New Sale", path: "/sales/new", icon: Plus, badge: "Action" },
+          ...(!isTMM ? [{ label: "Record New Sale", path: "/sales/new", icon: Plus, badge: "Action" }] : []),
           { label: "Sales Targets", path: "/targets", icon: Target, badge: null },
         ],
       },
@@ -410,21 +410,23 @@ export default function MobileNav({
                 </Link>
               )}
 
-              <Link
-                to="/sales/new"
-                className="quick-action-card highlight-sale"
-                onClick={() => setShowQuickActionModal(false)}
-              >
-                <div className="qa-card-icon icon-sale">
-                  <ShoppingCart size={22} />
-                </div>
-                <div className="qa-card-copy">
-                  <div className="qa-card-badge badge-sale">Sales</div>
-                  <strong>Record New Sale</strong>
-                  <span>Create direct retail sale receipt for an outlet</span>
-                </div>
-                <ChevronRight size={18} className="qa-arrow" />
-              </Link>
+              {!isTMM && (
+                <Link
+                  to="/sales/new"
+                  className="quick-action-card highlight-sale"
+                  onClick={() => setShowQuickActionModal(false)}
+                >
+                  <div className="qa-card-icon icon-sale">
+                    <ShoppingCart size={22} />
+                  </div>
+                  <div className="qa-card-copy">
+                    <div className="qa-card-badge badge-sale">Sales</div>
+                    <strong>Record New Sale</strong>
+                    <span>Create direct retail sale receipt for an outlet</span>
+                  </div>
+                  <ChevronRight size={18} className="qa-arrow" />
+                </Link>
+              )}
             </div>
           </div>
         </div>
