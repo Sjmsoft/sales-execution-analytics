@@ -140,6 +140,26 @@ export function canManageExternalWhatsApp(staff: any | null, role: any | null): 
 }
 
 /**
+ * Checks whether the user is allowed to upload sign-out photos from the device gallery
+ * (Administrator, National Sales Manager, and Trade Marketing Manager only).
+ * All other roles must capture a live camera photo.
+ */
+export function canUploadFromGallery(staff: any | null, role: any | null): boolean {
+  if (isAdminRole(staff, role) || isTradeMarketingManagerRole(staff, role)) {
+    return true;
+  }
+  const roleKey = getEffectiveRoleKey(staff, role);
+  const roleName = normalize(role?.name || staff?.user_roles?.name || "");
+  return (
+    roleKey === "national_sales_manager" ||
+    roleKey === "nsm" ||
+    roleKey.includes("national_sales") ||
+    roleName.includes("national sales") ||
+    roleKey === "a0000000-0000-4000-8000-000000000003"
+  );
+}
+
+/**
  * Checks whether the user is allowed to access the Inventory Management module.
  * Restricted to Administrator, National Sales Manager (NSM), and Finance & Accounts Manager (FIN).
  */

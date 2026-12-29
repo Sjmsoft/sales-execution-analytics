@@ -63,6 +63,7 @@ export type ShiftSummaryData = {
   gpsCoords?: { lat: number; lng: number; accuracy?: number } | null;
 };
 import {
+  canUploadFromGallery,
   getUserScope,
   filterOutletsByScope,
   isBrandAmbassadorRole,
@@ -436,6 +437,7 @@ export default function CheckIn() {
     roleNameLower.includes("regional sales manager");
   const isTmm = isTradeMarketingManagerRole(staff, role);
   const isOutletVisitOnly = isTmOrRsm || isVsr || isTmm;
+  const allowGalleryUpload = canUploadFromGallery(staff, role);
 
   const {
     userLocation,
@@ -1996,7 +1998,9 @@ export default function CheckIn() {
               <div className="checkin-field-label">
                 <span>Sign-Off Evidence Photo <span className="req">*</span></span>
                 <span style={{ fontSize: 11.5, fontWeight: 500, color: "#64748b" }}>
-                  Live camera or gallery upload · Auto-watermarked &amp; compressed
+                  {allowGalleryUpload
+                    ? "Live camera or gallery upload · Auto-watermarked & compressed"
+                    : "Live camera photo only · Auto-watermarked & compressed"}
                 </span>
               </div>
               <div className="checkin-photo-capture-box">
@@ -2024,27 +2028,29 @@ export default function CheckIn() {
                     />
                   </label>
 
-                  <label className={`checkin-photo-btn checkin-photo-btn-upload ${photoSource === "upload" && checkoutPhoto ? "active-source" : ""}`}>
-                    <Upload size={16} />
-                    <span>
-                      {isCompressingPhoto && photoSource === "upload"
-                        ? "Compressing..."
-                        : checkoutPhoto && photoSource === "upload"
-                          ? "Change Uploaded Photo"
-                          : "Upload from Gallery"}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      style={{ display: "none" }}
-                      disabled={isCompressingPhoto}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) void handlePhotoCapture(file, "upload");
-                        e.currentTarget.value = "";
-                      }}
-                    />
-                  </label>
+                  {allowGalleryUpload && (
+                    <label className={`checkin-photo-btn checkin-photo-btn-upload ${photoSource === "upload" && checkoutPhoto ? "active-source" : ""}`}>
+                      <Upload size={16} />
+                      <span>
+                        {isCompressingPhoto && photoSource === "upload"
+                          ? "Compressing..."
+                          : checkoutPhoto && photoSource === "upload"
+                            ? "Change Uploaded Photo"
+                            : "Upload from Gallery"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        style={{ display: "none" }}
+                        disabled={isCompressingPhoto}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void handlePhotoCapture(file, "upload");
+                          e.currentTarget.value = "";
+                        }}
+                      />
+                    </label>
+                  )}
                 </div>
 
                 {isCompressingPhoto && (

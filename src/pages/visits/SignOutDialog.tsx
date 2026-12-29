@@ -6,6 +6,8 @@ import {
   type ActiveVisit,
   type VisitRecord,
 } from "../../services/visitsService";
+import { useAuth } from "../../context/AuthContext";
+import { canUploadFromGallery } from "../../services/dataScopeService";
 import {
   getVisitOutcomes,
   type VisitOutcomeItem,
@@ -51,6 +53,8 @@ export function SignOutDialog({
   onDone,
   onClose,
 }: SignOutDialogProps) {
+  const { staff, role } = useAuth();
+  const allowGalleryUpload = canUploadFromGallery(staff, role);
   const isAttendance = activeVisit.type === "attendance";
   const [outcome, setOutcome] = useState<string>(
     forceCheckout ? "Successful" : isAttendance ? "Successful" : ""
@@ -384,34 +388,36 @@ export function SignOutDialog({
                 />
               </label>
 
-              <label
-                className="signout-capture"
-                style={{
-                  flex: "1 1 160px",
-                  justifyContent: "center",
-                  margin: 0,
-                  background: "#ffffff",
-                  color: "#065f46",
-                  border: "1.5px solid #10b981",
-                }}
-              >
-                <Upload size={16} />{" "}
-                {isCompressing && photoSource === "upload"
-                  ? "Compressing..."
-                  : photo && photoSource === "upload"
-                    ? "Change Uploaded Photo"
-                    : "Upload Photo"}
-                <input
-                  type="file"
-                  accept="image/*"
-                  disabled={isCompressing}
-                  onChange={(event) => {
-                    const f = event.target.files?.[0] ?? null;
-                    if (f) void handlePhotoSelect(f, "upload");
-                    event.currentTarget.value = "";
+              {allowGalleryUpload && (
+                <label
+                  className="signout-capture"
+                  style={{
+                    flex: "1 1 160px",
+                    justifyContent: "center",
+                    margin: 0,
+                    background: "#ffffff",
+                    color: "#065f46",
+                    border: "1.5px solid #10b981",
                   }}
-                />
-              </label>
+                >
+                  <Upload size={16} />{" "}
+                  {isCompressing && photoSource === "upload"
+                    ? "Compressing..."
+                    : photo && photoSource === "upload"
+                      ? "Change Uploaded Photo"
+                      : "Upload Photo"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={isCompressing}
+                    onChange={(event) => {
+                      const f = event.target.files?.[0] ?? null;
+                      if (f) void handlePhotoSelect(f, "upload");
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                </label>
+              )}
             </div>
             {isCompressing && (
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#059669", padding: "6px 0" }}>
