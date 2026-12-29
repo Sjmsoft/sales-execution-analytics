@@ -55,6 +55,7 @@ import {
   isAdminRole,
   isBrandAmbassadorRole,
   isFieldBaOrVsrRole,
+  isTradeMarketingManagerRole,
 } from "../services/dataScopeService";
 import { FilterSelect, VisitDatePicker, type FilterSelectOption } from "./visits/VisitFilters";
 import { VisitsDashboard, type VisitsTab } from "./visits/VisitsDashboard";
@@ -181,7 +182,9 @@ export default function Visits() {
   const [rawUsers, setRawUsers] = useState<UserAccount[]>([]);
   const [roleDefinitions, setRoleDefinitions] = useState<RoleDefinition[]>(SYSTEM_ROLES);
 
-  const canAdminCheckOut = useMemo(
+  const isAdmin = useMemo(() => isAdminRole(staff, role), [staff, role]);
+  const isTMM = useMemo(() => isTradeMarketingManagerRole(staff, role), [staff, role]);
+  const isAdminOrHR = useMemo(
     () =>
       isUserAdminOrHR(
         role,
@@ -192,7 +195,9 @@ export default function Visits() {
       ),
     [role, staff]
   );
-  const canAdminEdit = useMemo(() => isAdminRole(staff, role), [staff, role]);
+  const canAdminCheckOut = isAdminOrHR || isTMM;
+  const canAdminEdit = isAdmin || isTMM;
+  const restrictActionsToAttendance = isTMM && !isAdmin && !isAdminOrHR;
   const [adminCheckoutVisit, setAdminCheckoutVisit] = useState<ActiveVisit | null>(null);
   const [editingVisit, setEditingVisit] = useState<VisitRecord | null>(null);
 
@@ -1395,6 +1400,7 @@ export default function Visits() {
             onDeleteVisit={handleDeleteVisit}
             canAdminEdit={canAdminEdit}
             onEditVisit={(visit) => setEditingVisit(visit)}
+            restrictActionsToAttendance={restrictActionsToAttendance}
             onAdminCheckOut={(visit) => {
               setAdminCheckoutVisit({
                 ...visit,
@@ -1435,7 +1441,7 @@ export default function Visits() {
           activeVisit={adminCheckoutVisit}
           forceCheckout={true}
           adminStaffName={staff?.name}
-          adminRole={role?.name || (roleKey === "hr" ? "HR" : "Administrator")}
+          adminRole={role?.name || (isTMM ? "Trade Marketing Manager" : roleKey === "hr" ? "HR" : "Administrator")}
           onDone={(updated) => {
             setVisits((current) => current.map((v) => (v.id === updated.id ? updated : v)));
             setAdminCheckoutVisit(null);

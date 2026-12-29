@@ -43,6 +43,7 @@ type VisitsTableProps = {
   onDeleteVisit?: (visit: VisitRecord) => void;
   onEditVisit?: (visit: VisitRecord) => void;
   canAdminEdit?: boolean;
+  restrictActionsToAttendance?: boolean;
   onAdminCheckOut?: (visit: VisitRecord) => void;
   canAdminCheckOut?: boolean;
   isAttendanceTab?: boolean;
@@ -238,6 +239,7 @@ export function VisitsTable({
   onDeleteVisit,
   onEditVisit,
   canAdminEdit = false,
+  restrictActionsToAttendance = false,
   onAdminCheckOut,
   canAdminCheckOut = false,
   isAttendanceTab = false,
@@ -595,7 +597,7 @@ export function VisitsTable({
                           <span className="no-photo-text">No photo</span>
                         )}
 
-                        {canAdminEdit && onEditVisit && (
+                        {canAdminEdit && onEditVisit && (!restrictActionsToAttendance || visit.type === "attendance") && (
                           <button
                             type="button"
                             className="visit-row-checkout-btn"
@@ -605,7 +607,7 @@ export function VisitsTable({
                               border: "1px solid #bfdbfe",
                             }}
                             onClick={() => onEditVisit(visit)}
-                            title={`Admin Edit: Modify entry for ${visit.staff}`}
+                            title={`Edit entry for ${visit.staff}`}
                             aria-label={`Edit entry for ${visit.staff}`}
                           >
                             <Pencil size={13} />
@@ -613,7 +615,7 @@ export function VisitsTable({
                           </button>
                         )}
 
-                        {visit.status === "Active" && canAdminCheckOut && onAdminCheckOut && (
+                        {visit.status === "Active" && canAdminCheckOut && onAdminCheckOut && (!restrictActionsToAttendance || visit.type === "attendance") && (
                           <button
                             type="button"
                             className="visit-row-checkout-btn"
@@ -801,7 +803,7 @@ export function VisitsTable({
                         <span>Photo</span>
                       </button>
                     )}
-                    {canAdminEdit && onEditVisit && (
+                    {canAdminEdit && onEditVisit && (!restrictActionsToAttendance || visit.type === "attendance") && (
                       <button
                         type="button"
                         className="mobile-card-checkout-btn"
@@ -811,13 +813,13 @@ export function VisitsTable({
                           border: "1px solid #bfdbfe",
                         }}
                         onClick={() => onEditVisit(visit)}
-                        title={`Admin Edit: Modify entry for ${visit.staff}`}
+                        title={`Edit entry for ${visit.staff}`}
                       >
                         <Pencil size={13} />
                         <span>Edit</span>
                       </button>
                     )}
-                    {visit.status === "Active" && canAdminCheckOut && onAdminCheckOut && (
+                    {visit.status === "Active" && canAdminCheckOut && onAdminCheckOut && (!restrictActionsToAttendance || visit.type === "attendance") && (
                       <button
                         type="button"
                         className="mobile-card-checkout-btn"
