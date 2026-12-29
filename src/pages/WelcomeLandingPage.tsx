@@ -24,6 +24,7 @@ import {
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
+  isHrRole,
   isTradeMarketingManagerRole,
   isVsrRole,
 } from "../services/dataScopeService";
@@ -42,9 +43,11 @@ export default function WelcomeLandingPage() {
   const isExecutive = isExecutiveRole(staff, role);
   const isTMM = isTradeMarketingManagerRole(staff, role);
   const isFIN = isFinanceManagerRole(staff, role);
+  const isHR = isHrRole(staff, role);
   const isAttendanceExcluded =
     isTMM ||
     isFIN ||
+    isHR ||
     isVsr ||
     roleKey === "regional_sales_manager" ||
     roleKey === "rsm" ||

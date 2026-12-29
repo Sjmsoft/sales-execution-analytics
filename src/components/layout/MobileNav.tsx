@@ -42,6 +42,7 @@ import {
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
+  isHrRole,
   isTradeMarketingManagerRole,
   isVsrRole,
 } from "../../services/dataScopeService";
@@ -92,6 +93,7 @@ export default function MobileNav({
 
   const roleKey = getEffectiveRoleKey(staff, role);
   const isAdmin = isAdminRole(staff, role);
+  const isHR = isHrRole(staff, role);
   const isExecutive = isExecutiveRole(staff, role);
   const isTMM = isTradeMarketingManagerRole(staff, role);
   const isFIN = isFinanceManagerRole(staff, role);
@@ -102,6 +104,7 @@ export default function MobileNav({
   const isVsr = isVsrRole(staff, role);
   const isAttendanceExcluded =
     isTMM ||
+    isHR ||
     isVsr ||
     roleKey === "regional_sales_manager" ||
     roleKey === "rsm" ||
@@ -138,16 +141,20 @@ export default function MobileNav({
           ...(isExecutive || isTMM || isFIN ? [{ label: isTMM ? "TMM Dashboard" : isFIN ? "Finance Hub" : "Dashboard", path: "/", icon: LayoutDashboard, badge: "Home" }] : []),
           { label: "Messages & Calls", path: "/messages", icon: MessageSquare, badge: unreadMsgCount > 0 ? `${unreadMsgCount} new` : "Live" },
           { label: "Notifications Hub", path: "/notifications", icon: Bell, badge: unreadNotifCount > 0 ? `${unreadNotifCount}` : null },
-          {
-            label: isVsr || isTMM
-              ? "Outlet Trade Visit"
-              : isOnlyBA
-              ? "Daily Attendance"
-              : "Check-In & Attendance",
-            path: "/check-in",
-            icon: ClipboardCheck,
-            badge: "GPS",
-          },
+          ...(!isHR
+            ? [
+                {
+                  label: isVsr || isTMM
+                    ? "Outlet Trade Visit"
+                    : isOnlyBA
+                    ? "Daily Attendance"
+                    : "Check-In & Attendance",
+                  path: "/check-in",
+                  icon: ClipboardCheck,
+                  badge: "GPS",
+                },
+              ]
+            : []),
           {
             label: isOnlyBA ? "Attendance History" : "Outlet Visits History",
             path: isOnlyBA ? "/visits?tab=attendance" : "/visits",
@@ -158,7 +165,7 @@ export default function MobileNav({
           ...(hasInventoryAccess ? [{ label: "Inventory Control", path: "/inventory", icon: Boxes, badge: "Admin" }] : []),
           ...(hasPosmAccess ? [{ label: "POSM Materials", path: "/posm", icon: Megaphone, badge: "TMM" }] : []),
           { label: "Sales Transactions", path: "/sales", icon: ShoppingCart, badge: null },
-          ...(!isTMM ? [{ label: "Record New Sale", path: "/sales/new", icon: Plus, badge: "Action" }] : []),
+          ...(!isTMM && !isHR ? [{ label: "Record New Sale", path: "/sales/new", icon: Plus, badge: "Action" }] : []),
           { label: "Sales Targets", path: "/targets", icon: Target, badge: null },
         ],
       },
@@ -203,7 +210,7 @@ export default function MobileNav({
             },
           ]),
     ],
-    [isAdmin, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess, hasPosmAccess],
+    [isAdmin, isHR, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, isAttendanceExcluded, unreadNotifCount, unreadMsgCount, hasInventoryAccess, hasPosmAccess],
   );
 
   // Filtered drawer items for search
@@ -382,7 +389,7 @@ export default function MobileNav({
             </div>
 
             <div className="quick-action-cards">
-              {!isOnlyBA && (
+              {!isOnlyBA && !isHR && (
                 <Link
                   to="/visits/check-in"
                   className="quick-action-card highlight-outlet"
@@ -418,7 +425,7 @@ export default function MobileNav({
                 </Link>
               )}
 
-              {!isTMM && (
+              {!isTMM && !isHR && (
                 <Link
                   to="/sales/new"
                   className="quick-action-card highlight-sale"

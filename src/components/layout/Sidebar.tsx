@@ -49,6 +49,7 @@ import {
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
+  isHrRole,
   isTradeMarketingManagerRole,
   isVsrRole,
 } from "../../services/dataScopeService";
@@ -169,6 +170,7 @@ export default function Sidebar({
 
   const roleKey = getEffectiveRoleKey(staff, role);
   const isAdmin = isAdminRole(staff, role);
+  const isHR = isHrRole(staff, role);
   const isExecutive = isExecutiveRole(staff, role);
   const isTMM = isTradeMarketingManagerRole(staff, role);
   const isFIN = isFinanceManagerRole(staff, role);
@@ -191,6 +193,10 @@ export default function Sidebar({
               item.path === "/notifications" ||
               item.path === "/settings"
             );
+          }
+          // Hide Check-In & Attendance from HR role
+          if (isHR && (item.path === "/check-in" || item.path === "/attendance")) {
+            return false;
           }
           // Unified Check-In & Attendance, Messages & Calls, Notifications, Account Settings, and Outlet Visits History are enabled for all users
           if (
@@ -269,7 +275,7 @@ export default function Sidebar({
           }
           return item;
         }),
-    [roleKey, isAdmin, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, hasInventoryAccess, hasPosmAccess]
+    [roleKey, isAdmin, isHR, isExecutive, isTMM, isFIN, isBA, isOnlyBA, isVsr, hasInventoryAccess, hasPosmAccess]
   );
 
   // Filter items by search query if user is searching

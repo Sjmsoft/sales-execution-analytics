@@ -43,6 +43,7 @@ import {
   isExecutiveRole,
   isFieldBaOrVsrRole,
   isFinanceManagerRole,
+  isHrRole,
   isTradeMarketingManagerRole,
 } from "./services/dataScopeService";
 
@@ -164,8 +165,20 @@ function BaRestrictedRoute({ children }: { children: React.ReactNode }) {
 function OutletVisitRoute({ children }: { children: React.ReactNode }) {
   const { staff, role, loading } = useAuth();
   if (loading) return null;
+  if (isHrRole(staff, role)) {
+    return <Navigate to="/" replace />;
+  }
   if (isBrandAmbassadorRole(staff, role)) {
     return <Navigate to="/attendance" replace />;
+  }
+  return <>{children}</>;
+}
+
+function CheckInRoute({ children }: { children: React.ReactNode }) {
+  const { staff, role, loading } = useAuth();
+  if (loading) return null;
+  if (isHrRole(staff, role)) {
+    return <Navigate to="/" replace />;
   }
   return <>{children}</>;
 }
@@ -259,14 +272,22 @@ function ApplicationRoutes() {
                   }
                 />
 
-                {/* Unified Field Check-In & Attendance (All Roles) */}
+                {/* Unified Field Check-In & Attendance (Hidden from HR) */}
                 <Route
                   path="/check-in"
-                  element={<CheckIn />}
+                  element={
+                    <CheckInRoute>
+                      <CheckIn />
+                    </CheckInRoute>
+                  }
                 />
                 <Route
                   path="/attendance"
-                  element={<CheckIn />}
+                  element={
+                    <CheckInRoute>
+                      <CheckIn />
+                    </CheckInRoute>
+                  }
                 />
                 <Route
                   path="/visits/check-in"

@@ -17,6 +17,7 @@ import {
   filterOutletsByScope,
   filterStaffByScope,
   isAdminRole,
+  isHrRole,
   isTradeMarketingManagerRole,
 } from "../services/dataScopeService";
 import { NewSaleDialog } from "./sales/NewSaleDialog";
@@ -142,6 +143,7 @@ function getPeriodDateRange(periodKey: string): { start: string; end: string } {
 export default function Sales() {
   const { staff, role } = useAuth();
   const isTMM = isTradeMarketingManagerRole(staff, role);
+  const canRecordSale = !isTMM && !isHrRole(staff, role);
   const location = useLocation();
   const userScope = useMemo(() => getUserScope(staff, role), [staff, role]);
 
@@ -1250,7 +1252,7 @@ export default function Sales() {
             <RefreshCw size={15} />
           </button>
 
-          {!isTMM && (
+          {canRecordSale && (
             <button
               type="button"
               className="sales-action-btn primary-new-sale-btn"
@@ -2124,7 +2126,7 @@ export default function Sales() {
               <ShoppingCart size={40} />
               <h4>No sales transactions matched your criteria</h4>
               <p>Try adjusting your search terms, changing the date range, or record a new transaction.</p>
-              {!isTMM && (
+              {canRecordSale && (
                 <button
                   type="button"
                   className="sales-action-btn primary-new-sale-btn"
