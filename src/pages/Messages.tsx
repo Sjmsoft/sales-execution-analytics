@@ -54,7 +54,6 @@ import {
   canUserReceiveMessages,
   canUserDeleteMessage,
   getEffectiveRolePermission,
-  isNationalLeadershipRole,
   doRegionsOverlap,
   normalizeCommRoleKey,
   type MessagingModuleSettings,
@@ -360,26 +359,12 @@ export default function Messages() {
     return Array.from(set).sort();
   }, [visibleDirectoryUsers]);
 
-  // Filtered conversations
-  const filteredConversations = useMemo(() => {
+  // Visible conversations (deduplicated & strictly scoped by role/region visibility rules)
+  const visibleConversations = useMemo(() => {
+    const seenKeys = new Set<string>();
     return conversations.filter((c) => {
-      if (activeTab !== "all" && c.type !== activeTab) {
+      if (c.type === "channel" && c.channelCategory === "regions") {
         return false;
-      }
-
-      if (
-        c.type === "channel" &&
-        c.channelCategory === "regions" &&
-        moduleSettings.restrictTerritoryHubsToRegion &&
-        !isNationalLeadershipRole(currentUserRole)
-      ) {
-        const hubRegionName = c.title
-          .replace(/^📍\s*/i, "")
-          .replace(/\s*Territory Hub$/i, "")
-          .trim();
-        if (hubRegionName && !doRegionsOverlap(viewerContext, { region: hubRegionName })) {
-          return false;
-        }
       }
 
       if (c.type === "direct") {
@@ -391,6 +376,36 @@ export default function Messages() {
           const vis = canUserSeeContact(viewerContext, pUser, moduleSettings);
           if (!vis.visible) return false;
         }
+        const dedupeKey = `dm:${pUser?.id || pId || c.title.trim().toLowerCase()}`;
+        if (seenKeys.has(dedupeKey)) return false;
+        seenKeys.add(dedupeKey);
+      } else {
+        const dedupeKey = `${c.type}:${c.id}`;
+        if (seenKeys.has(dedupeKey)) return false;
+        seenKeys.add(dedupeKey);
+      }
+
+      return true;
+    });
+  }, [conversations, users, currentUserId, currentUserRole, viewerContext, moduleSettings]);
+
+  const visibleChatCounts = useMemo(() => {
+    let direct = 0;
+    let channel = 0;
+    let announcement = 0;
+    visibleConversations.forEach((c) => {
+      if (c.type === "direct") direct += 1;
+      else if (c.type === "channel") channel += 1;
+      else if (c.type === "announcement") announcement += 1;
+    });
+    return { direct, channel, announcement };
+  }, [visibleConversations]);
+
+  // Filtered conversations (by active type, search query, and role filter)
+  const filteredConversations = useMemo(() => {
+    return visibleConversations.filter((c) => {
+      if (activeTab !== "all" && c.type !== activeTab) {
+        return false;
       }
 
       if (searchQuery.trim()) {
@@ -411,20 +426,17 @@ export default function Messages() {
       return true;
     });
   }, [
-    conversations,
+    visibleConversations,
     activeTab,
     searchQuery,
     roleFilter,
     users,
     currentUserId,
-    currentUserRole,
-    viewerContext,
-    moduleSettings,
   ]);
 
   const totalUnreadCount = useMemo(
-    () => conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
-    [conversations]
+    () => visibleConversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
+    [visibleConversations]
   );
 
   const activeConversation = useMemo(
@@ -944,10 +956,9 @@ export default function Messages() {
               className="messages-compact-select"
               aria-label="Filter by conversation type"
             >
-              <option value="all">All Chats ({conversations.length})</option>
-              <option value="direct">Direct Messages</option>
-              <option value="channel">📍 Territory Hubs</option>
-              <option value="announcement">📢 Bulletins</option>
+              <option value="all">All Chats ({visibleConversations.length})</option>
+              <option value="direct">Direct Messages ({visibleChatCounts.direct})</option>
+              <option value="announcement">📢 Bulletins ({visibleChatCounts.announcement})</option>
             </select>
 
             <select
@@ -957,10 +968,15 @@ export default function Messages() {
               aria-label="Filter by staff role"
             >
               <option value="all">All Roles</option>
-              <option value="brand_ambassador">Brand Ambassadors (BAs)</option>
-              <option value="vsr">Van Sales Reps (VSRs)</option>
-              <option value="sales_executive">Trade Managers (TMs)</option>
+              <option value="administrator">Administrators</option>
+              <option value="national_sales_manager">National Sales Managers (NSMs)</option>
+              <option value="trade_marketing_manager">Trade Marketing Managers (TMMs)</option>
+              <option value="finance_accounts_manager">Finance &amp; Accounts (FIN)</option>
+              <option value="hr">Human Resources (HR)</option>
               <option value="regional_sales_manager">Regional Managers (RSMs)</option>
+              <option value="sales_executive">Trade Managers (TMs)</option>
+              <option value="vsr">Van Sales Reps (VSRs)</option>
+              <option value="brand_ambassador">Brand Ambassadors (BAs)</option>
             </select>
           </div>
         </div>

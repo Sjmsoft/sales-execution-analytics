@@ -17,6 +17,7 @@ import {
   filterOutletsByScope,
   filterStaffByScope,
   isAdminRole,
+  isBrandAmbassadorRole,
   isHrRole,
   isTradeMarketingManagerRole,
 } from "../services/dataScopeService";
@@ -142,6 +143,7 @@ function getPeriodDateRange(periodKey: string): { start: string; end: string } {
 
 export default function Sales() {
   const { staff, role } = useAuth();
+  const isBA = isBrandAmbassadorRole(staff, role);
   const isTMM = isTradeMarketingManagerRole(staff, role);
   const canRecordSale = !isTMM && !isHrRole(staff, role);
   const location = useLocation();
@@ -162,16 +164,18 @@ export default function Sales() {
 
   // View mode switcher: Complete Overview | Visual Tracker & Charts | Transaction Ledger
   const [viewMode, setViewMode] = useState<"complete" | "tracker" | "ledger">(() =>
-    location.pathname.includes("/tracker") ? "tracker" : "complete"
+    isBA ? "ledger" : location.pathname.includes("/tracker") ? "tracker" : "complete"
   );
 
   useEffect(() => {
-    if (location.pathname.includes("/tracker")) {
+    if (isBA) {
+      setViewMode("ledger");
+    } else if (location.pathname.includes("/tracker")) {
       setViewMode("tracker");
     } else if (location.pathname === "/sales") {
       setViewMode("complete");
     }
-  }, [location.pathname]);
+  }, [isBA, location.pathname]);
 
   // Chart state
   const [chartMetric, setChartMetric] = useState<"revenue" | "units">("revenue");
@@ -1200,36 +1204,38 @@ export default function Sales() {
         </div>
 
         <div className="sales-header-actions">
-          {/* View Mode Switcher Pills */}
-          <div className="view-mode-pill-group">
-            <button
-              type="button"
-              className={`view-mode-btn ${viewMode === "complete" ? "mode-active" : ""}`}
-              onClick={() => setViewMode("complete")}
-              title="View full charts and transaction ledger"
-            >
-              <Sparkles size={13} />
-              <span>Complete View</span>
-            </button>
-            <button
-              type="button"
-              className={`view-mode-btn ${viewMode === "tracker" ? "mode-active" : ""}`}
-              onClick={() => setViewMode("tracker")}
-              title="Focus on KPI summaries and visual charts"
-            >
-              <BarChart3 size={13} />
-              <span>KPI Charts</span>
-            </button>
-            <button
-              type="button"
-              className={`view-mode-btn ${viewMode === "ledger" ? "mode-active" : ""}`}
-              onClick={() => setViewMode("ledger")}
-              title="Focus on granular transactions ledger"
-            >
-              <FileText size={13} />
-              <span>Transactions</span>
-            </button>
-          </div>
+          {/* View Mode Switcher Pills (Hidden for BA roles — transactions & filters only) */}
+          {!isBA && (
+            <div className="view-mode-pill-group">
+              <button
+                type="button"
+                className={`view-mode-btn ${viewMode === "complete" ? "mode-active" : ""}`}
+                onClick={() => setViewMode("complete")}
+                title="View full charts and transaction ledger"
+              >
+                <Sparkles size={13} />
+                <span>Complete View</span>
+              </button>
+              <button
+                type="button"
+                className={`view-mode-btn ${viewMode === "tracker" ? "mode-active" : ""}`}
+                onClick={() => setViewMode("tracker")}
+                title="Focus on KPI summaries and visual charts"
+              >
+                <BarChart3 size={13} />
+                <span>KPI Charts</span>
+              </button>
+              <button
+                type="button"
+                className={`view-mode-btn ${viewMode === "ledger" ? "mode-active" : ""}`}
+                onClick={() => setViewMode("ledger")}
+                title="Focus on granular transactions ledger"
+              >
+                <FileText size={13} />
+                <span>Transactions</span>
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -1286,6 +1292,8 @@ export default function Sales() {
       )}
 
       {/* ── 2. Strategic Sales KPI Health Deck (6 Strategic Metrics) ── */}
+      {/* ── 2. EXECUTIVE KPI SCORECARD GRID (Hidden for BA roles) ── */}
+      {!isBA && (
       <div className="sales-tracker-kpi-grid">
         {/* KPI 1: Gross Revenue */}
         <div className="tracker-kpi-card card-revenue">
@@ -1395,9 +1403,10 @@ export default function Sales() {
           </div>
         </div>
       </div>
+      )}
 
       {/* ── 3. VISUAL CHARTS & ANALYTICS SUITE (Rendered in 'complete' and 'tracker' views) ── */}
-      {viewMode !== "ledger" && (
+      {!isBA && viewMode !== "ledger" && (
         <div className="sales-charts-suite">
           {/* Top Charts Row: Timeline Velocity + Payment Donut */}
           <div className="charts-main-grid">
@@ -2075,6 +2084,46 @@ export default function Sales() {
           </div>
         )}
       </div>
+
+      {/* ── 4B. COMPACT FILTERED TOTALS STRIP (BA roles only) ── */}
+      {isBA && (
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+            gap: 10,
+            marginBottom: 14,
+          }}
+        >
+          {[
+            { label: "Filtered Sales", value: formatCurrency(totalGrossRevenue), sub: `${groupedTransactions.length} invoice${groupedTransactions.length === 1 ? "" : "s"}`, color: "#064e3b" },
+            { label: "Volume Sold", value: `${totalUnitsDistributed.toLocaleString()} units`, sub: `${casesCount.toLocaleString()} cs · ${bottlesCount.toLocaleString()} btl`, color: "#1d4ed8" },
+            { label: "Total Paid", value: formatCurrency(totalCashRealized), sub: `${overallCollectionRate}% collected`, color: "#047857" },
+            { label: "Balance Due", value: formatCurrency(totalTradeReceivables), sub: totalTradeReceivables > 0 ? `${pendingCreditStoresCount} pending store${pendingCreditStoresCount === 1 ? "" : "s"}` : "All settled", color: totalTradeReceivables > 0 ? "#b45309" : "#64748b" },
+          ].map((item) => (
+            <div
+              key={item.label}
+              style={{
+                background: "#ffffff",
+                border: "1px solid #e2e8f0",
+                borderLeft: `3px solid ${item.color}`,
+                borderRadius: 10,
+                padding: "10px 14px",
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                {item.label}
+              </div>
+              <div style={{ fontSize: 18, fontWeight: 800, color: "#0f172a", marginTop: 3 }}>
+                {item.value}
+              </div>
+              <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 2 }}>
+                {item.sub}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* ── 5. HIGH-DENSITY EXECUTIVE SALES LEDGER TABLE (Rendered in 'complete' and 'ledger' views) ── */}
       {viewMode !== "tracker" && (
