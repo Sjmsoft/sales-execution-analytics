@@ -7,12 +7,16 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
+  FileDown,
   Landmark,
   Plus,
   RefreshCw,
   Search,
+  Upload,
   X,
 } from "lucide-react";
+import { downloadFinanceTablePdf } from "../utils/financeTablePdf";
 import { useAuth } from "../context/AuthContext";
 import { getSales, type Sale } from "../services/salesService";
 import { getDrinkTypes, getOutlets, type DrinkType, type Outlet } from "../services/referenceService";
@@ -50,6 +54,7 @@ import {
 import { Skeleton } from "../components/ui/Skeleton";
 import { FinanceUserGuideTab } from "./finance/FinanceUserGuideTab";
 import { FinanceExpenditureTab } from "./finance/FinanceExpenditureTab";
+import { PenEdgeInvoiceModal } from "./sales/PenEdgeInvoiceModal";
 
 type FinTab =
   | "overview"
@@ -132,6 +137,21 @@ export default function FinanceDashboard() {
   const [showInvoices, setShowInvoices] = useState(false);
   const [invSearch, setInvSearch] = useState("");
   const [invStatus, setInvStatus] = useState<"ALL" | "paid" | "partial" | "unpaid">("ALL");
+  const [invRep, setInvRep] = useState<string>("ALL");
+  const [invFrom, setInvFrom] = useState<string>("");
+  const [invTo, setInvTo] = useState<string>("");
+  const [selectedInvoice, setSelectedInvoice] = useState<Sale | null>(null);
+  const [cnFrom, setCnFrom] = useState<string>("");
+  const [cnTo, setCnTo] = useState<string>("");
+  const [poFrom, setPoFrom] = useState<string>("");
+  const [poTo, setPoTo] = useState<string>("");
+  const [uploadBankId, setUploadBankId] = useState<string>("");
+  const [uploadedFileName, setUploadedFileName] = useState<string>("");
+  const [uploadNotice, setUploadNotice] = useState<string>("");
+  const [uploadedRows, setUploadedRows] = useState<
+    { txnDate: string; description: string; amount: number; txnType: BankTxnType; referenceNo: string; category: string }[]
+  >([]);
+  const [importingTxns, setImportingTxns] = useState(false);
   const [invPage, setInvPage] = useState(1);
   const [invPageSize, setInvPageSize] = useState(15);
   const [cnPage, setCnPage] = useState(1);
@@ -246,6 +266,15 @@ export default function FinanceDashboard() {
     [sales, creditNotes, purchaseOrders, stock, movements, bankAccounts, bankTransactions, drinks, repFrom, repTo]
   );
 
+  const salesRepOptions = useMemo(() => {
+    const set = new Set<string>();
+    sales.forEach((s) => {
+      const name = (s.staff || "").trim();
+      if (name) set.add(name);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [sales]);
+
   const filteredInvoices = useMemo(() => {
     const q = invSearch.trim().toLowerCase();
     return sales.filter((s) => {
@@ -253,6 +282,10 @@ export default function FinanceDashboard() {
       if (invStatus === "paid" && status !== 2) return false;
       if (invStatus === "partial" && status !== 1) return false;
       if (invStatus === "unpaid" && status !== 0 && status !== null) return false;
+      if (invRep !== "ALL" && (s.staff || "").trim() !== invRep) return false;
+      const dStr = (s.sale_date || s.created_at || "").slice(0, 10);
+      if (invFrom && dStr < invFrom) return false;
+      if (invTo && dStr > invTo) return false;
       if (!q) return true;
       return (
         (s.reference || "").toLowerCase().includes(q) ||
@@ -261,11 +294,26 @@ export default function FinanceDashboard() {
         (s.staff || "").toLowerCase().includes(q)
       );
     });
-  }, [sales, invSearch, invStatus]);
+  }, [sales, invSearch, invStatus, invRep, invFrom, invTo]);
+
+  const invoiceTotals = useMemo(() => {
+    return filteredInvoices.reduce(
+      (acc, s) => {
+        const tot = Number(s.total_amount || 0);
+        const pd = Number(s.amount_paid || 0);
+        const bal = Math.max(0, Number(s.balance ?? tot - pd));
+        acc.total += tot;
+        acc.paid += pd;
+        acc.balance += bal;
+        return acc;
+      },
+      { total: 0, paid: 0, balance: 0 }
+    );
+  }, [filteredInvoices]);
 
   useEffect(() => {
     setInvPage(1);
-  }, [invSearch, invStatus, invPageSize]);
+  }, [invSearch, invStatus, invRep, invFrom, invTo, invPageSize]);
 
   const totalInvPages = Math.max(1, Math.ceil(filteredInvoices.length / invPageSize));
   const safeInvPage = Math.min(invPage, totalInvPages);
@@ -310,14 +358,50 @@ export default function FinanceDashboard() {
     setBankPage(1);
   }, [selectedBankId]);
 
+  const filteredCreditNotes = useMemo(() => {
+    return creditNotes.filter((c) => {
+      const dStr = (c.createdAt || "").slice(0, 10);
+      if (cnFrom && dStr < cnFrom) return false;
+      if (cnTo && dStr > cnTo) return false;
+      return true;
+    });
+  }, [creditNotes, cnFrom, cnTo]);
+
+  const cnTotalValue = useMemo(
+    () => filteredCreditNotes.reduce((sum, c) => sum + Number(c.amount || 0), 0),
+    [filteredCreditNotes]
+  );
+
+  const filteredPOs = useMemo(() => {
+    return purchaseOrders.filter((p) => {
+      const dStr = (p.expectedDate || p.createdAt || "").slice(0, 10);
+      if (poFrom && dStr < poFrom) return false;
+      if (poTo && dStr > poTo) return false;
+      return true;
+    });
+  }, [purchaseOrders, poFrom, poTo]);
+
+  const poTotalValue = useMemo(
+    () => filteredPOs.reduce((sum, p) => sum + Number(p.totalAmount || 0), 0),
+    [filteredPOs]
+  );
+
+  useEffect(() => {
+    setCnPage(1);
+  }, [cnFrom, cnTo]);
+
+  useEffect(() => {
+    setPoPage(1);
+  }, [poFrom, poTo]);
+
   const paginatedCreditNotes = useMemo(
-    () => creditNotes.slice((Math.min(cnPage, Math.max(1, Math.ceil(creditNotes.length / FIN_TABLE_PAGE_SIZE))) - 1) * FIN_TABLE_PAGE_SIZE, Math.min(cnPage, Math.max(1, Math.ceil(creditNotes.length / FIN_TABLE_PAGE_SIZE))) * FIN_TABLE_PAGE_SIZE),
-    [creditNotes, cnPage]
+    () => filteredCreditNotes.slice((Math.min(cnPage, Math.max(1, Math.ceil(filteredCreditNotes.length / FIN_TABLE_PAGE_SIZE))) - 1) * FIN_TABLE_PAGE_SIZE, Math.min(cnPage, Math.max(1, Math.ceil(filteredCreditNotes.length / FIN_TABLE_PAGE_SIZE))) * FIN_TABLE_PAGE_SIZE),
+    [filteredCreditNotes, cnPage]
   );
 
   const paginatedPOs = useMemo(
-    () => purchaseOrders.slice((Math.min(poPage, Math.max(1, Math.ceil(purchaseOrders.length / FIN_TABLE_PAGE_SIZE))) - 1) * FIN_TABLE_PAGE_SIZE, Math.min(poPage, Math.max(1, Math.ceil(purchaseOrders.length / FIN_TABLE_PAGE_SIZE))) * FIN_TABLE_PAGE_SIZE),
-    [purchaseOrders, poPage]
+    () => filteredPOs.slice((Math.min(poPage, Math.max(1, Math.ceil(filteredPOs.length / FIN_TABLE_PAGE_SIZE))) - 1) * FIN_TABLE_PAGE_SIZE, Math.min(poPage, Math.max(1, Math.ceil(filteredPOs.length / FIN_TABLE_PAGE_SIZE))) * FIN_TABLE_PAGE_SIZE),
+    [filteredPOs, poPage]
   );
 
   const paginatedStock = useMemo(
@@ -348,6 +432,122 @@ export default function FinanceDashboard() {
       setStmtDateInput("");
     }
   }, [selectedBankAccount]);
+
+  function handleStatementFileSelect(file: File | null) {
+    if (!file) return;
+    setUploadedFileName(file.name);
+    setUploadedRows([]);
+    setUploadNotice("");
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".csv") || lower.endsWith(".txt")) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = String(reader.result || "");
+        const lines = text
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (lines.length < 2) {
+          setUploadNotice("CSV file appears empty. Expected header + transaction rows.");
+          return;
+        }
+        const splitCsvLine = (line: string) =>
+          (line.match(/(".*?"|[^",]+)(?=\s*,|\s*$)/g) || line.split(",")).map((c) =>
+            c.replace(/^"|"$/g, "").trim()
+          );
+        const headers = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
+        const findIdx = (terms: string[]) => headers.findIndex((h) => terms.some((t) => h.includes(t)));
+        const dateIdx = findIdx(["date"]);
+        const descIdx = findIdx(["desc", "narration", "memo", "detail"]);
+        const amountIdx = findIdx(["amount", "value"]);
+        const debitIdx = findIdx(["debit", "withdrawal", "outflow"]);
+        const creditIdx = findIdx(["credit", "deposit", "inflow"]);
+        const typeIdx = findIdx(["type"]);
+        const refIdx = findIdx(["ref", "cheque", "nip"]);
+        const catIdx = findIdx(["category", "cat"]);
+
+        const parsed: typeof uploadedRows = [];
+        for (let i = 1; i < lines.length; i++) {
+          const cols = splitCsvLine(lines[i]);
+          if (cols.length < 2) continue;
+          const cleanNum = (s?: string) => Math.abs(Number(String(s || "0").replace(/[^0-9.-]/g, "")) || 0);
+          let amount = 0;
+          let txnType: BankTxnType = "credit";
+          if (debitIdx >= 0 && cleanNum(cols[debitIdx]) > 0) {
+            amount = cleanNum(cols[debitIdx]);
+            txnType = "debit";
+          } else if (creditIdx >= 0 && cleanNum(cols[creditIdx]) > 0) {
+            amount = cleanNum(cols[creditIdx]);
+            txnType = "credit";
+          } else if (amountIdx >= 0) {
+            const rawStr = String(cols[amountIdx] || "");
+            amount = cleanNum(rawStr);
+            const tVal = typeIdx >= 0 ? (cols[typeIdx] || "").toLowerCase() : "";
+            txnType = rawStr.includes("-") || tVal.includes("debit") || tVal.includes("out") ? "debit" : "credit";
+          }
+          if (amount <= 0) continue;
+          const rawDate = dateIdx >= 0 ? cols[dateIdx] : "";
+          const isoDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+            ? rawDate.slice(0, 10)
+            : new Date().toISOString().slice(0, 10);
+          parsed.push({
+            txnDate: isoDate,
+            description: (descIdx >= 0 ? cols[descIdx] : cols[1]) || "Imported transaction",
+            amount,
+            txnType,
+            referenceNo: refIdx >= 0 ? cols[refIdx] || "" : "",
+            category: catIdx >= 0 ? cols[catIdx] || "Imported" : "Imported",
+          });
+        }
+        setUploadedRows(parsed);
+        setUploadNotice(
+          parsed.length > 0
+            ? `Parsed ${parsed.length} transaction(s) from ${file.name}. Review and click Import to save.`
+            : `No valid numeric transactions found in ${file.name}. Expected columns: Date, Description, Amount (or Debit/Credit).`
+        );
+      };
+      reader.readAsText(file);
+    } else if (lower.endsWith(".xlsx") || lower.endsWith(".xls") || lower.endsWith(".pdf")) {
+      setUploadNotice(
+        `Attached "${file.name}". For automatic bulk row import, save/export your bank statement as CSV (Columns: Date, Description, Debit/Credit or Amount, Reference) and upload it here.`
+      );
+    } else {
+      setUploadNotice("Unsupported file format. Please upload a CSV, Excel (.xlsx/.xls), or PDF file.");
+    }
+  }
+
+  async function handleImportUploadedTxns() {
+    const targetBankId = uploadBankId || selectedBankAccount?.id || bankAccounts[0]?.id;
+    if (!targetBankId) {
+      notify("error", "Please add or select a bank account first.");
+      return;
+    }
+    if (uploadedRows.length === 0) return;
+    setImportingTxns(true);
+    let ok = 0;
+    try {
+      for (const row of uploadedRows) {
+        await recordBankTransaction({
+          bankAccountId: targetBankId,
+          txnDate: row.txnDate,
+          txnType: row.txnType,
+          category: row.category,
+          description: row.description,
+          referenceNo: row.referenceNo || undefined,
+          amount: row.amount,
+        });
+        ok += 1;
+      }
+      setUploadedRows([]);
+      setUploadedFileName("");
+      setUploadNotice(`Successfully imported ${ok} bank transaction(s).`);
+      await loadAll(true);
+    } catch (err: unknown) {
+      notify("error", err instanceof Error ? err.message : `Imported ${ok} row(s) before an error occurred.`);
+    } finally {
+      setImportingTxns(false);
+    }
+  }
 
   const bookBalance = useMemo(() => {
     return bankAccounts
@@ -802,6 +1002,9 @@ export default function FinanceDashboard() {
                   onClick={() => {
                     setInvSearch("");
                     setInvStatus("ALL");
+                    setInvRep("ALL");
+                    setInvFrom("");
+                    setInvTo("");
                     setInvPage(1);
                     setShowInvoices(false);
                   }}
@@ -814,13 +1017,48 @@ export default function FinanceDashboard() {
                 type="button"
                 disabled={!showInvoices || filteredInvoices.length === 0}
                 onClick={() =>
+                  downloadFinanceTablePdf({
+                    title: "Sales Invoices & Receivables",
+                    subtitle: `Status: ${invStatus} | Sales Rep: ${invRep} | Range: ${invFrom || "Start"} to ${invTo || "Present"}`,
+                    fileName: `ar-invoices-${new Date().toISOString().slice(0, 10)}.pdf`,
+                    headers: ["Reference", "Date", "Outlet", "Sales Rep / TM", "Product", "Total", "Paid", "Balance", "Status"],
+                    rows: filteredInvoices.map((s) => [
+                      s.reference || s.id.slice(0, 8),
+                      (s.sale_date || s.created_at || "").slice(0, 10),
+                      s.outlet || "",
+                      s.staff || "Unassigned",
+                      s.drink_type || "",
+                      fmtN(Number(s.total_amount || 0)),
+                      fmtN(Number(s.amount_paid || 0)),
+                      fmtN(Math.max(0, Number(s.balance ?? Number(s.total_amount || 0) - Number(s.amount_paid || 0)))),
+                      s.payment_status === 2 ? "Paid" : s.payment_status === 1 ? "Partial" : "Unpaid",
+                    ]),
+                    totalsText: `Count: ${filteredInvoices.length} invoices  |  Total Value: ${fmtN(invoiceTotals.total)}  |  Paid: ${fmtN(invoiceTotals.paid)}  |  Balance Due: ${fmtN(invoiceTotals.balance)}`,
+                  })
+                }
+                style={{
+                  ...secondaryBtn,
+                  borderColor: "#a7f3d0",
+                  color: "#065f46",
+                  background: "#ecfdf5",
+                  opacity: !showInvoices || filteredInvoices.length === 0 ? 0.5 : 1,
+                  cursor: !showInvoices || filteredInvoices.length === 0 ? "not-allowed" : "pointer",
+                }}
+              >
+                <FileDown size={13} /> Export PDF
+              </button>
+              <button
+                type="button"
+                disabled={!showInvoices || filteredInvoices.length === 0}
+                onClick={() =>
                   downloadCsv(
                     "ar-invoices.csv",
-                    ["Reference", "Date", "Outlet", "Product", "Total", "Paid", "Balance", "Status"],
+                    ["Reference", "Date", "Outlet", "Sales Rep / TM", "Product", "Total", "Paid", "Balance", "Status"],
                     filteredInvoices.map((s) => [
                       s.reference || s.id.slice(0, 8),
                       (s.sale_date || s.created_at || "").slice(0, 10),
                       s.outlet || "",
+                      s.staff || "",
                       s.drink_type || "",
                       String(s.total_amount || 0),
                       String(s.amount_paid || 0),
@@ -839,8 +1077,8 @@ export default function FinanceDashboard() {
               </button>
             </div>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
-            <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 320 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12, alignItems: "center" }}>
+            <div style={{ position: "relative", flex: "1 1 200px", maxWidth: 260 }}>
               <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }} />
               <input
                 value={invSearch}
@@ -867,7 +1105,64 @@ export default function FinanceDashboard() {
               <option value="partial">Partially Paid</option>
               <option value="unpaid">Unpaid / Credit</option>
             </select>
+            <select
+              value={invRep}
+              onChange={(e) => {
+                setInvRep(e.target.value);
+                setInvPage(1);
+                setShowInvoices(true);
+              }}
+              aria-label="Filter by Sales Person / TM"
+              style={{ ...inputStyle, width: "auto", maxWidth: 220 }}
+            >
+              <option value="ALL">All Sales Persons / TMs</option>
+              {salesRepOptions.map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
+            </select>
+            <input
+              type="date"
+              value={invFrom}
+              onChange={(e) => {
+                setInvFrom(e.target.value);
+                setInvPage(1);
+                setShowInvoices(true);
+              }}
+              aria-label="Invoice from date"
+              style={{ ...inputStyle, width: "auto" }}
+            />
+            <input
+              type="date"
+              value={invTo}
+              onChange={(e) => {
+                setInvTo(e.target.value);
+                setInvPage(1);
+                setShowInvoices(true);
+              }}
+              aria-label="Invoice to date"
+              style={{ ...inputStyle, width: "auto" }}
+            />
           </div>
+          {showInvoices && (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+                gap: 8,
+                marginBottom: 12,
+                padding: "10px 12px",
+                background: "#f0fdf4",
+                border: "1px solid #bbf7d0",
+                borderRadius: 10,
+                fontSize: 12.5,
+              }}
+            >
+              <div><span style={{ color: "#64748b", fontWeight: 600 }}>Filtered Count:</span> <strong style={{ color: "#0f172a" }}>{filteredInvoices.length}</strong></div>
+              <div><span style={{ color: "#64748b", fontWeight: 600 }}>Total Value:</span> <strong style={{ color: "#065f46" }}>{fmtN(invoiceTotals.total)}</strong></div>
+              <div><span style={{ color: "#64748b", fontWeight: 600 }}>Total Paid:</span> <strong style={{ color: "#047857" }}>{fmtN(invoiceTotals.paid)}</strong></div>
+              <div><span style={{ color: "#64748b", fontWeight: 600 }}>Balance Due:</span> <strong style={{ color: invoiceTotals.balance > 0 ? "#b91c1c" : "#64748b" }}>{fmtN(invoiceTotals.balance)}</strong></div>
+            </div>
+          )}
           {!showInvoices ? (
             <div
               style={{
@@ -945,11 +1240,13 @@ export default function FinanceDashboard() {
                   <th style={thStyle}>Reference</th>
                   <th style={thStyle}>Date</th>
                   <th style={thStyle}>Outlet</th>
+                  <th style={thStyle}>Sales Person / TM</th>
                   <th style={thStyle}>Product</th>
                   <th style={thStyle}>Total</th>
                   <th style={thStyle}>Paid</th>
                   <th style={thStyle}>Balance</th>
                   <th style={thStyle}>Status</th>
+                  <th style={{ ...thStyle, textAlign: "right" }}>View</th>
                 </tr>
               </thead>
               <tbody>
@@ -958,20 +1255,31 @@ export default function FinanceDashboard() {
                   const bg = s.payment_status === 2 ? "#dcfce7" : s.payment_status === 1 ? "#fef9c3" : "#fee2e2";
                   const fg = s.payment_status === 2 ? "#166534" : s.payment_status === 1 ? "#854d0e" : "#991b1b";
                   return (
-                    <tr key={s.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ ...tdStyle, fontWeight: 700 }}>{s.reference || s.id.slice(0, 8)}</td>
+                    <tr
+                      key={s.id}
+                      onClick={() => setSelectedInvoice(s)}
+                      style={{ borderBottom: "1px solid #f1f5f9", cursor: "pointer" }}
+                      title="Click to view full invoice details & sales person"
+                    >
+                      <td style={{ ...tdStyle, fontWeight: 700, color: "#0284c7" }}>{s.reference || s.id.slice(0, 8)}</td>
                       <td style={tdStyle}>{(s.sale_date || s.created_at || "").slice(0, 10)}</td>
                       <td style={tdStyle}>{s.outlet || "—"}</td>
+                      <td style={{ ...tdStyle, fontWeight: 600 }}>{s.staff || "—"}</td>
                       <td style={tdStyle}>{s.drink_type || "—"}</td>
                       <td style={tdStyle}>{fmtN(Number(s.total_amount || 0))}</td>
                       <td style={{ ...tdStyle, color: "#065f46" }}>{fmtN(Number(s.amount_paid || 0))}</td>
                       <td style={{ ...tdStyle, color: Number(s.balance || 0) > 0 ? "#b91c1c" : "#64748b", fontWeight: 600 }}>{fmtN(Number(s.balance || 0))}</td>
                       <td style={tdStyle}><span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: bg, color: fg }}>{lbl}</span></td>
+                      <td style={{ ...tdStyle, textAlign: "right" }}>
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setSelectedInvoice(s); }} style={{ ...secondaryBtn, padding: "4px 8px", fontSize: 11.5 }}>
+                          <Eye size={12} /> Open
+                        </button>
+                      </td>
                     </tr>
                   );
                 })}
                 {filteredInvoices.length === 0 && (
-                  <tr><td colSpan={8} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No invoices match your filter.</td></tr>
+                  <tr><td colSpan={10} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No invoices match your filter.</td></tr>
                 )}
               </tbody>
             </table>
@@ -1109,9 +1417,32 @@ export default function FinanceDashboard() {
           </section>
 
           <section style={cardStyle}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <h2 style={sectionTitle}>Credit Notes List ({creditNotes.length})</h2>
-              <button type="button" onClick={() => downloadCsv("credit-notes.csv", ["CN#", "Outlet", "Sale Ref", "Amount", "Reason", "Status", "By", "Date"], creditNotes.map((c) => [c.creditNoteNo, c.outletName, c.saleReference || "", String(c.amount), c.reason, c.status, c.issuedByName || "", c.createdAt]))} style={secondaryBtn}><Download size={13} /> Export CSV</button>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+              <div>
+                <h2 style={sectionTitle}>Credit Notes List ({filteredCreditNotes.length})</h2>
+                <div style={{ fontSize: 12, color: "#065f46", fontWeight: 700 }}>Total Value: {fmtN(cnTotalValue)}</div>
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <input type="date" value={cnFrom} onChange={(e) => setCnFrom(e.target.value)} aria-label="Credit notes from date" style={{ ...inputStyle, width: "auto" }} />
+                <input type="date" value={cnTo} onChange={(e) => setCnTo(e.target.value)} aria-label="Credit notes to date" style={{ ...inputStyle, width: "auto" }} />
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadFinanceTablePdf({
+                      title: "Credit Notes Register",
+                      subtitle: `Period: ${cnFrom || "Start"} to ${cnTo || "Present"}`,
+                      fileName: `credit-notes-${new Date().toISOString().slice(0, 10)}.pdf`,
+                      headers: ["CN #", "Date", "Outlet", "Sale Ref", "Amount", "Reason", "Status"],
+                      rows: filteredCreditNotes.map((c) => [c.creditNoteNo, (c.createdAt || "").slice(0, 10), c.outletName, c.saleReference || "—", fmtN(c.amount), c.reason, c.status]),
+                      totalsText: `Count: ${filteredCreditNotes.length}  |  Total Value: ${fmtN(cnTotalValue)}`,
+                    })
+                  }
+                  style={{ ...secondaryBtn, borderColor: "#a7f3d0", color: "#065f46", background: "#ecfdf5" }}
+                >
+                  <FileDown size={13} /> Export PDF
+                </button>
+                <button type="button" onClick={() => downloadCsv("credit-notes.csv", ["CN#", "Outlet", "Sale Ref", "Amount", "Reason", "Status", "By", "Date"], filteredCreditNotes.map((c) => [c.creditNoteNo, c.outletName, c.saleReference || "", String(c.amount), c.reason, c.status, c.issuedByName || "", c.createdAt]))} style={secondaryBtn}><Download size={13} /> Export CSV</button>
+              </div>
             </div>
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
@@ -1141,12 +1472,12 @@ export default function FinanceDashboard() {
                       </td>
                     </tr>
                   ))}
-                  {creditNotes.length === 0 && <tr><td colSpan={7} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No credit notes issued yet.</td></tr>}
+                  {filteredCreditNotes.length === 0 && <tr><td colSpan={7} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No credit notes match your date range.</td></tr>}
                 </tbody>
               </table>
             </div>
             <SimplePager
-              total={creditNotes.length}
+              total={filteredCreditNotes.length}
               page={cnPage}
               pageSize={FIN_TABLE_PAGE_SIZE}
               label="credit notes"
@@ -1205,9 +1536,32 @@ export default function FinanceDashboard() {
           </section>
 
           <section style={cardStyle}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <h2 style={sectionTitle}>Purchase Orders ({purchaseOrders.length})</h2>
-              <button type="button" onClick={() => downloadCsv("purchase-orders.csv", ["PO#", "Supplier", "Warehouse", "Product", "Qty (Btl)", "Total (NGN)", "Expected", "Status"], purchaseOrders.map((p) => [p.poNumber, p.supplierName, whMap.get(p.warehouseId || "")?.name || "", p.productName, String(p.quantityBottles), String(p.totalAmount), p.expectedDate || "", p.status]))} style={secondaryBtn}><Download size={13} /> Export CSV</button>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+              <div>
+                <h2 style={sectionTitle}>Purchase Orders ({filteredPOs.length})</h2>
+                <div style={{ fontSize: 12, color: "#065f46", fontWeight: 700 }}>Total Value: {fmtN(poTotalValue)}</div>
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <input type="date" value={poFrom} onChange={(e) => setPoFrom(e.target.value)} aria-label="PO from date" style={{ ...inputStyle, width: "auto" }} />
+                <input type="date" value={poTo} onChange={(e) => setPoTo(e.target.value)} aria-label="PO to date" style={{ ...inputStyle, width: "auto" }} />
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadFinanceTablePdf({
+                      title: "Purchase Orders Register",
+                      subtitle: `Period: ${poFrom || "Start"} to ${poTo || "Present"}`,
+                      fileName: `purchase-orders-${new Date().toISOString().slice(0, 10)}.pdf`,
+                      headers: ["PO #", "Supplier", "Warehouse", "Product", "Qty", "Total", "Expected", "Status"],
+                      rows: filteredPOs.map((p) => [p.poNumber, p.supplierName, whMap.get(p.warehouseId || "")?.code || "—", p.productName, formatCasesAndBottles(p.quantityBottles, p.bottlesPerCase), fmtN(p.totalAmount), p.expectedDate || "—", p.status]),
+                      totalsText: `Count: ${filteredPOs.length}  |  Total Value: ${fmtN(poTotalValue)}`,
+                    })
+                  }
+                  style={{ ...secondaryBtn, borderColor: "#a7f3d0", color: "#065f46", background: "#ecfdf5" }}
+                >
+                  <FileDown size={13} /> Export PDF
+                </button>
+                <button type="button" onClick={() => downloadCsv("purchase-orders.csv", ["PO#", "Supplier", "Warehouse", "Product", "Qty (Btl)", "Total (NGN)", "Expected", "Status"], filteredPOs.map((p) => [p.poNumber, p.supplierName, whMap.get(p.warehouseId || "")?.name || "", p.productName, String(p.quantityBottles), String(p.totalAmount), p.expectedDate || "", p.status]))} style={secondaryBtn}><Download size={13} /> Export CSV</button>
+              </div>
             </div>
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
@@ -1241,12 +1595,12 @@ export default function FinanceDashboard() {
                       </td>
                     </tr>
                   ))}
-                  {purchaseOrders.length === 0 && <tr><td colSpan={8} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No purchase orders yet.</td></tr>}
+                  {filteredPOs.length === 0 && <tr><td colSpan={8} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>No purchase orders match your date range.</td></tr>}
                 </tbody>
               </table>
             </div>
             <SimplePager
-              total={purchaseOrders.length}
+              total={filteredPOs.length}
               page={poPage}
               pageSize={FIN_TABLE_PAGE_SIZE}
               label="purchase orders"
@@ -1264,9 +1618,30 @@ export default function FinanceDashboard() {
               <h2 style={sectionTitle}>Inventory Records &amp; Valuation (WAC)</h2>
               <p style={sectionSub}>Live balances across all company warehouses. Total WAC Value: <strong>{fmtN(statements.inventoryValuationWac)}</strong></p>
             </div>
-            <Link to="/inventory" style={{ ...primaryBtn, textDecoration: "none" }}>
-              <Boxes size={14} /> Open Full Inventory Control
-            </Link>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadFinanceTablePdf({
+                    title: "Inventory Valuation (WAC)",
+                    subtitle: `Total WAC Valuation: ${fmtN(statements.inventoryValuationWac)}`,
+                    fileName: `inventory-valuation-${new Date().toISOString().slice(0, 10)}.pdf`,
+                    headers: ["Warehouse", "Product", "On-Hand", "Damaged", "Avg Cost", "Valuation"],
+                    rows: stock.map((s) => {
+                      const avail = Math.max(0, s.onHandBottles - s.reservedBottles - s.damagedBottles);
+                      return [whMap.get(s.warehouseId)?.code || "WH", s.productName, formatCasesAndBottles(s.onHandBottles, s.bottlesPerCase), formatCasesAndBottles(s.damagedBottles, s.bottlesPerCase), `${fmtN(s.avgUnitCost)}/btl`, fmtN(avail * s.avgUnitCost)];
+                    }),
+                    totalsText: `Records: ${stock.length}  |  Total Inventory Valuation (WAC): ${fmtN(statements.inventoryValuationWac)}`,
+                  })
+                }
+                style={{ ...secondaryBtn, borderColor: "#a7f3d0", color: "#065f46", background: "#ecfdf5" }}
+              >
+                <FileDown size={14} /> Export PDF
+              </button>
+              <Link to="/inventory" style={{ ...primaryBtn, textDecoration: "none" }}>
+                <Boxes size={14} /> Open Full Inventory Control
+              </Link>
+            </div>
           </div>
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
@@ -1343,6 +1718,80 @@ export default function FinanceDashboard() {
               </form>
             </section>
           </div>
+
+          {/* ── Upload Bank Statement & Bulk Bank Transactions (CSV, Excel, PDF) ── */}
+          <section style={cardStyle}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+              <div>
+                <h2 style={sectionTitle}>Upload Bank Statement / Bulk Transactions</h2>
+                <p style={sectionSub}>Upload bank statements or transaction lists in <strong>CSV, Excel (.xlsx / .xls), or PDF</strong> format for fast reconciliation.</p>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <select
+                  value={uploadBankId || selectedBankAccount?.id || bankAccounts[0]?.id || ""}
+                  onChange={(e) => setUploadBankId(e.target.value)}
+                  style={{ ...inputStyle, width: "auto" }}
+                  aria-label="Target bank account for upload"
+                >
+                  {bankAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.bankName} ({a.accountNumber})</option>
+                  ))}
+                </select>
+                <label style={{ ...secondaryBtn, cursor: "pointer", borderColor: "#a7f3d0", color: "#065f46", background: "#ecfdf5" }}>
+                  <Upload size={14} /> Choose Statement / CSV
+                  <input
+                    type="file"
+                    accept=".csv,.txt,.xlsx,.xls,.pdf"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      handleStatementFileSelect(f);
+                      e.currentTarget.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {uploadNotice && (
+              <div style={{ padding: "10px 12px", borderRadius: 8, background: "#f0f9ff", border: "1px solid #bae6fd", color: "#0c4a6e", fontSize: 12.5, fontWeight: 600, marginBottom: uploadedRows.length > 0 ? 12 : 0 }}>
+                {uploadedFileName ? `File: ${uploadedFileName} — ` : ""}{uploadNotice}
+              </div>
+            )}
+
+            {uploadedRows.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ maxHeight: 200, overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: 8 }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                    <thead>
+                      <tr style={{ background: "#f8fafc", textAlign: "left", color: "#64748b", borderBottom: "1px solid #e2e8f0" }}>
+                        <th style={{ padding: "6px 8px" }}>Date</th>
+                        <th style={{ padding: "6px 8px" }}>Description</th>
+                        <th style={{ padding: "6px 8px" }}>Type</th>
+                        <th style={{ padding: "6px 8px" }}>Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {uploadedRows.slice(0, 15).map((r, i) => (
+                        <tr key={i} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                          <td style={{ padding: "6px 8px" }}>{r.txnDate}</td>
+                          <td style={{ padding: "6px 8px" }}>{r.description}</td>
+                          <td style={{ padding: "6px 8px", textTransform: "capitalize" }}>{r.txnType}</td>
+                          <td style={{ padding: "6px 8px", fontWeight: 700, color: r.txnType === "credit" ? "#065f46" : "#b91c1c" }}>{r.txnType === "credit" ? "+" : "-"}{fmtN(r.amount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                  <button type="button" onClick={() => { setUploadedRows([]); setUploadedFileName(""); setUploadNotice(""); }} style={secondaryBtn}>Cancel</button>
+                  <button type="button" disabled={importingTxns} onClick={() => void handleImportUploadedTxns()} style={primaryBtn}>
+                    <Upload size={14} /> {importingTxns ? "Importing..." : `Import ${uploadedRows.length} Transaction(s)`}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
 
           <section style={cardStyle}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
@@ -1446,6 +1895,59 @@ export default function FinanceDashboard() {
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
               <input type="date" value={repFrom} onChange={(e) => setRepFrom(e.target.value)} style={{ ...inputStyle, width: "auto" }} aria-label="From date" />
               <input type="date" value={repTo} onChange={(e) => setRepTo(e.target.value)} style={{ ...inputStyle, width: "auto" }} aria-label="To date" />
+              <button
+                type="button"
+                onClick={() => {
+                  const title =
+                    reportType === "pnl"
+                      ? "Profit & Loss Statement"
+                      : reportType === "balance_sheet"
+                      ? "Balance Sheet"
+                      : "Cash Flow Statement";
+                  const rows =
+                    reportType === "pnl"
+                      ? [
+                          ["Gross Sales Revenue", fmtN(statements.grossRevenue)],
+                          ["Less: Credit Notes", `-${fmtN(statements.creditNotesTotal)}`],
+                          ["Net Revenue", fmtN(statements.netRevenue)],
+                          ["Less: COGS", `-${fmtN(statements.cogs)}`],
+                          [`Gross Profit (${statements.grossMarginPct}%)`, fmtN(statements.grossProfit)],
+                          ["Less: Damage Write-offs", `-${fmtN(statements.damageWriteOffs)}`],
+                          ["Less: Operating Expenses", `-${fmtN(statements.operatingExpenses)}`],
+                          [`Net Profit / (Loss) (${statements.netMarginPct}%)`, fmtN(statements.netProfit)],
+                        ]
+                      : reportType === "balance_sheet"
+                      ? [
+                          ["Cash & Bank Balances", fmtN(statements.cashAndBankBalance)],
+                          ["Inventory Valuation (WAC)", fmtN(statements.inventoryValuationWac)],
+                          ["Accounts Receivable", fmtN(statements.accountsReceivable)],
+                          ["Total Assets", fmtN(statements.totalAssets)],
+                          ["Open Purchase Orders", fmtN(statements.openPurchaseOrdersLiability)],
+                          ["Unapplied Credit Notes", fmtN(statements.unappliedCreditNotesLiability)],
+                          ["Total Liabilities", fmtN(statements.totalLiabilities)],
+                          ["Net Equity / Assets", fmtN(statements.equityNetAssets)],
+                        ]
+                      : [
+                          ["Opening Cash Balance", fmtN(statements.openingCash)],
+                          ["Cash Collected from Sales", `+${fmtN(statements.cashCollectedSales)}`],
+                          ["Other Bank Credit Inflows", `+${fmtN(statements.cashCreditInflows)}`],
+                          ["Operating Cash Outflows", `-${fmtN(statements.cashPaidOperating)}`],
+                          ["Net Operating Cash Flow", fmtN(statements.netOperatingCashFlow)],
+                          ["Inventory Purchases (GRN)", `-${fmtN(statements.cashPaidInventoryPurchases)}`],
+                          ["Ending Cash Balance", fmtN(statements.endingCash)],
+                        ];
+                  downloadFinanceTablePdf({
+                    title,
+                    subtitle: `Period: ${repFrom || "Start"} to ${repTo || "Present"}`,
+                    fileName: `${reportType}-${repFrom || "all"}-to-${repTo || "latest"}.pdf`,
+                    headers: ["Line Item", "Amount (NGN)"],
+                    rows,
+                  });
+                }}
+                style={{ ...secondaryBtn, borderColor: "#a7f3d0", color: "#065f46", background: "#ecfdf5" }}
+              >
+                <FileDown size={14} /> Export PDF
+              </button>
               <button type="button" onClick={exportReportCsv} style={primaryBtn}><Download size={14} /> Export CSV</button>
             </div>
           </div>
@@ -1509,6 +2011,18 @@ export default function FinanceDashboard() {
       {/* ── USER GUIDE ── */}
       {tab === "guide" && (
         <FinanceUserGuideTab onNavigate={(next) => setTab(next)} />
+      )}
+
+      {/* ── ORIGINAL PEN EDGE COMMERCIAL INVOICE MODAL ── */}
+      {selectedInvoice && (
+        <PenEdgeInvoiceModal
+          sale={selectedInvoice}
+          allSales={sales}
+          outletsList={outlets}
+          isAdmin={false}
+          canEditSale={false}
+          onClose={() => setSelectedInvoice(null)}
+        />
       )}
     </div>
   );
