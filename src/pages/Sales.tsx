@@ -17,7 +17,7 @@ import {
   filterOutletsByScope,
   filterStaffByScope,
   isAdminRole,
-  isBrandAmbassadorRole,
+  isFieldBaOrVsrRole,
   isHrRole,
   isTradeMarketingManagerRole,
 } from "../services/dataScopeService";
@@ -143,7 +143,7 @@ function getPeriodDateRange(periodKey: string): { start: string; end: string } {
 
 export default function Sales() {
   const { staff, role } = useAuth();
-  const isBA = isBrandAmbassadorRole(staff, role);
+  const isBA = isFieldBaOrVsrRole(staff, role);
   const isTMM = isTradeMarketingManagerRole(staff, role);
   const canRecordSale = !isTMM && !isHrRole(staff, role);
   const location = useLocation();
