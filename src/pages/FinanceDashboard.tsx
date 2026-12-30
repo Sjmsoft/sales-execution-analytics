@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
@@ -1105,21 +1105,15 @@ export default function FinanceDashboard() {
               <option value="partial">Partially Paid</option>
               <option value="unpaid">Unpaid / Credit</option>
             </select>
-            <select
+            <SearchableRepSelect
               value={invRep}
-              onChange={(e) => {
-                setInvRep(e.target.value);
+              options={salesRepOptions}
+              onChange={(val) => {
+                setInvRep(val);
                 setInvPage(1);
                 setShowInvoices(true);
               }}
-              aria-label="Filter by Sales Person / TM"
-              style={{ ...inputStyle, width: "auto", maxWidth: 220 }}
-            >
-              <option value="ALL">All Sales Persons / TMs</option>
-              {salesRepOptions.map((name) => (
-                <option key={name} value={name}>{name}</option>
-              ))}
-            </select>
+            />
             <input
               type="date"
               value={invFrom}
@@ -2023,6 +2017,174 @@ export default function FinanceDashboard() {
           canEditSale={false}
           onClose={() => setSelectedInvoice(null)}
         />
+      )}
+    </div>
+  );
+}
+
+function SearchableRepSelect({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: string[];
+  onChange: (val: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      setTimeout(() => inputRef.current?.focus(), 0);
+    } else {
+      setQuery("");
+    }
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) => o.toLowerCase().includes(q));
+  }, [options, query]);
+
+  return (
+    <div ref={containerRef} style={{ position: "relative", minWidth: 210 }}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-label="Filter by Sales Person / TM"
+        aria-expanded={open}
+        style={{
+          ...inputStyle,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          cursor: "pointer",
+          textAlign: "left",
+          background: "#ffffff",
+          width: "100%",
+        }}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: value === "ALL" ? 500 : 600, color: value === "ALL" ? "#475569" : "#0f172a" }}>
+          {value === "ALL" ? "All Sales Persons / TMs" : value}
+        </span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, color: "#64748b" }}>
+          {value !== "ALL" && (
+            <span
+              role="button"
+              tabIndex={0}
+              title="Clear sales person filter"
+              onClick={(e) => {
+                e.stopPropagation();
+                onChange("ALL");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.stopPropagation();
+                  onChange("ALL");
+                }
+              }}
+              style={{ display: "inline-flex", padding: 2, borderRadius: 4, color: "#64748b" }}
+            >
+              <X size={13} />
+            </span>
+          )}
+          <span style={{ fontSize: 10 }}>▾</span>
+        </span>
+      </button>
+
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 4px)",
+            left: 0,
+            minWidth: 250,
+            maxWidth: 320,
+            background: "#ffffff",
+            border: "1px solid #cbd5e1",
+            borderRadius: 10,
+            boxShadow: "0 12px 28px rgba(15, 23, 42, 0.14)",
+            zIndex: 50,
+            overflow: "hidden",
+          }}
+        >
+          <div style={{ padding: 8, borderBottom: "1px solid #f1f5f9", position: "relative" }}>
+            <Search size={13} style={{ position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }} />
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search sales person / TM..."
+              style={{ ...inputStyle, paddingLeft: 28, paddingTop: 6, paddingBottom: 6, fontSize: 12.5 }}
+            />
+          </div>
+          <div style={{ maxHeight: 230, overflowY: "auto" }}>
+            <button
+              type="button"
+              onClick={() => {
+                onChange("ALL");
+                setOpen(false);
+              }}
+              style={{
+                width: "100%",
+                textAlign: "left",
+                padding: "8px 12px",
+                border: 0,
+                background: value === "ALL" ? "#ecfdf5" : "#ffffff",
+                color: value === "ALL" ? "#065f46" : "#334155",
+                fontWeight: value === "ALL" ? 700 : 500,
+                fontSize: 12.5,
+                cursor: "pointer",
+              }}
+            >
+              All Sales Persons / TMs
+            </button>
+            {filtered.map((name) => (
+              <button
+                key={name}
+                type="button"
+                onClick={() => {
+                  onChange(name);
+                  setOpen(false);
+                }}
+                style={{
+                  width: "100%",
+                  textAlign: "left",
+                  padding: "8px 12px",
+                  border: 0,
+                  background: value === name ? "#ecfdf5" : "#ffffff",
+                  color: value === name ? "#065f46" : "#0f172a",
+                  fontWeight: value === name ? 700 : 500,
+                  fontSize: 12.5,
+                  cursor: "pointer",
+                }}
+              >
+                {name}
+              </button>
+            ))}
+            {filtered.length === 0 && (
+              <div style={{ padding: "12px", fontSize: 12, color: "#94a3b8", textAlign: "center" }}>
+                No matches for "{query}"
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
