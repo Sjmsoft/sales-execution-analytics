@@ -254,29 +254,44 @@ export async function updateCreditNoteStatus(
 }
 
 /**
- * Applies an approved Credit Note and reduces the matching sale invoice's balance if `saleReference` matches.
+ * Applies an approved Credit Note and reduces the matching sale invoice's balance(s)
+ * cleanly across single-line or multi-line invoices sharing the same `reference`.
  */
 export async function applyCreditNoteToInvoice(cn: CreditNote): Promise<{ invoiceUpdated: boolean; message: string }> {
   let invoiceUpdated = false;
   if (cn.saleReference?.trim()) {
     const ref = cn.saleReference.trim();
-    const { data: matchedSale } = await (supabase.from("sales") as any)
+    const { data: matchedSales, error: matchErr } = await (supabase.from("sales") as any)
       .select("id, total_amount, amount_paid, balance")
       .eq("reference", ref)
-      .maybeSingle();
+      .order("id", { ascending: true });
 
-    if (matchedSale) {
-      const total = Math.max(0, Number(matchedSale.total_amount || 0));
-      const paid = Math.max(0, Number(matchedSale.amount_paid || 0));
-      const currentBal = Math.max(0, Number(matchedSale.balance ?? total - paid));
-      const nextBal = Math.max(0, Number((currentBal - cn.amount).toFixed(2)));
-      const nextStatus = nextBal <= 0 ? 2 : nextBal < total ? 1 : 0;
+    if (!matchErr && Array.isArray(matchedSales) && matchedSales.length > 0) {
+      let remainingCredit = Math.max(0, Number(cn.amount || 0));
+      let updatedCount = 0;
 
-      const { error: saleErr } = await (supabase.from("sales") as any)
-        .update({ balance: nextBal, payment_status: nextStatus })
-        .eq("id", matchedSale.id);
+      for (const line of matchedSales) {
+        if (remainingCredit <= 0.009) break;
+        const total = Math.max(0, Number(line.total_amount || 0));
+        const paid = Math.max(0, Number(line.amount_paid || 0));
+        const currentBal = Math.max(0, Number(line.balance ?? total - paid));
+        if (currentBal <= 0) continue;
 
-      if (!saleErr) invoiceUpdated = true;
+        const deduct = Math.min(currentBal, remainingCredit);
+        const nextBal = Math.max(0, Number((currentBal - deduct).toFixed(2)));
+        const nextStatus = nextBal <= 0 ? 2 : nextBal < total ? 1 : 0;
+
+        const { error: saleErr } = await (supabase.from("sales") as any)
+          .update({ balance: nextBal, payment_status: nextStatus })
+          .eq("id", line.id);
+
+        if (!saleErr) {
+          remainingCredit = Number((remainingCredit - deduct).toFixed(2));
+          updatedCount += 1;
+        }
+      }
+
+      invoiceUpdated = updatedCount > 0;
     }
   }
 
@@ -574,6 +589,11 @@ export function computeFinancialStatements(params: {
   movements: StockMovement[];
   bankAccounts: BankAccount[];
   bankTransactions: BankTransaction[];
+  expenditures?: {
+    expense_date: string;
+    total_amount: number;
+    status: string;
+  }[];
   drinks: DrinkType[];
   dateFrom?: string;
   dateTo?: string;
@@ -589,10 +609,23 @@ export function computeFinancialStatements(params: {
   };
 
   const drinkByName = new Map(params.drinks.map((d) => [d.name.trim().toLowerCase(), d]));
-  const avgCostByName = new Map<string, number>();
+
+  // True quantity-weighted average unit cost per product across all warehouses
+  const wacAgg = new Map<string, { totalValue: number; totalQty: number; fallbackCost: number }>();
   for (const s of params.stock) {
-    if (s.avgUnitCost > 0) avgCostByName.set(s.productName.trim().toLowerCase(), s.avgUnitCost);
+    if (s.avgUnitCost <= 0) continue;
+    const key = s.productName.trim().toLowerCase();
+    const qty = Math.max(0, Number(s.onHandBottles || 0));
+    const entry = wacAgg.get(key) || { totalValue: 0, totalQty: 0, fallbackCost: s.avgUnitCost };
+    entry.totalValue += qty * s.avgUnitCost;
+    entry.totalQty += qty;
+    entry.fallbackCost = s.avgUnitCost;
+    wacAgg.set(key, entry);
   }
+  const avgCostByName = new Map<string, number>();
+  wacAgg.forEach((v, k) => {
+    avgCostByName.set(k, v.totalQty > 0 ? v.totalValue / v.totalQty : v.fallbackCost);
+  });
 
   // Sales & COGS
   let grossRevenue = 0;
@@ -617,12 +650,12 @@ export function computeFinancialStatements(params: {
     cogs += Math.max(0, qtyBtl) * (avgCostByName.get(key) || 0);
   }
 
-  // Credit Notes
+  // Credit Notes (only approved credit notes are recognized liabilities; drafts are unapproved)
   let creditNotesTotal = 0;
   let unappliedCreditNotesLiability = 0;
   for (const cn of params.creditNotes) {
     if (cn.status === "void") continue;
-    if (cn.status === "draft" || cn.status === "approved") {
+    if (cn.status === "approved") {
       unappliedCreditNotesLiability += cn.amount;
     }
     if (inRange(cn.createdAt) && (cn.status === "approved" || cn.status === "applied")) {
@@ -649,15 +682,15 @@ export function computeFinancialStatements(params: {
     }
   }
 
-  // Open POs
+  // Open POs (only confirmed "ordered" POs are recognized liabilities; drafts are commitments)
   let openPurchaseOrdersLiability = 0;
   for (const po of params.purchaseOrders) {
-    if (po.status === "draft" || po.status === "ordered") {
+    if (po.status === "ordered") {
       openPurchaseOrdersLiability += po.totalAmount;
     }
   }
 
-  // Bank Balances & Transactions
+  // Bank Balances & Transactions (exclude sales receipts from bank credits to prevent double-counting)
   const openingCash = params.bankAccounts.reduce((s, a) => s + a.openingBalance, 0);
   const cashAndBankBalance = params.bankAccounts.reduce((s, a) => s + a.currentBalance, 0);
 
@@ -666,12 +699,30 @@ export function computeFinancialStatements(params: {
   let cashPaidOperating = 0;
   for (const t of params.bankTransactions) {
     if (!inRange(t.txnDate)) continue;
+    const catLower = (t.category || "").toLowerCase();
     if (t.txnType === "credit") {
-      cashCreditInflows += t.amount;
+      const isSalesReceipt =
+        catLower.includes("sales") || catLower.includes("invoice") || catLower.includes("receipt");
+      if (!isSalesReceipt) {
+        cashCreditInflows += t.amount;
+      }
     } else {
       cashPaidOperating += t.amount;
-      if (!t.category.toLowerCase().includes("capex") && !t.category.toLowerCase().includes("inventory")) {
+      if (!catLower.includes("capex") && !catLower.includes("inventory")) {
         operatingExpenses += t.amount;
+      }
+    }
+  }
+
+  // Include approved/paid records from finance_expenditures in Operating Expenses & Paid ones in Cash Flow
+  if (Array.isArray(params.expenditures)) {
+    for (const exp of params.expenditures) {
+      if (!inRange(exp.expense_date)) continue;
+      if (exp.status === "approved" || exp.status === "paid") {
+        operatingExpenses += Number(exp.total_amount || 0);
+      }
+      if (exp.status === "paid") {
+        cashPaidOperating += Number(exp.total_amount || 0);
       }
     }
   }

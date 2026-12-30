@@ -55,6 +55,10 @@ import { Skeleton } from "../components/ui/Skeleton";
 import { FinanceUserGuideTab } from "./finance/FinanceUserGuideTab";
 import { FinanceExpenditureTab } from "./finance/FinanceExpenditureTab";
 import { PenEdgeInvoiceModal } from "./sales/PenEdgeInvoiceModal";
+import {
+  fetchFinanceExpenditures,
+  type FinanceExpenditure,
+} from "../services/financeExpenditureService";
 
 type FinTab =
   | "overview"
@@ -132,6 +136,8 @@ export default function FinanceDashboard() {
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [bankTransactions, setBankTransactions] = useState<BankTransaction[]>([]);
+  const [expenditures, setExpenditures] = useState<FinanceExpenditure[]>([]);
+  const [invAgingBucket, setInvAgingBucket] = useState<"ALL" | "0-30" | "31-60" | "61-90" | "90+">("ALL");
 
   // Filters
   const [showInvoices, setShowInvoices] = useState(false);
@@ -211,7 +217,7 @@ export default function FinanceDashboard() {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const [salesRes, outletsRes, drinksRes, invRes, finRes] = await Promise.all([
+      const [salesRes, outletsRes, drinksRes, invRes, finRes, expRes] = await Promise.all([
         getSales().catch(() => [] as Sale[]),
         getOutlets().catch(() => [] as Outlet[]),
         getDrinkTypes().catch(() => [] as DrinkType[]),
@@ -220,6 +226,7 @@ export default function FinanceDashboard() {
           notify("error", err?.message || "Failed to load finance tables.");
           return { creditNotes: [], purchaseOrders: [], bankAccounts: [], bankTransactions: [] };
         }),
+        fetchFinanceExpenditures().catch(() => [] as FinanceExpenditure[]),
       ]);
       setSales(salesRes);
       setOutlets(outletsRes);
@@ -231,6 +238,7 @@ export default function FinanceDashboard() {
       setPurchaseOrders(finRes.purchaseOrders);
       setBankAccounts(finRes.bankAccounts);
       setBankTransactions(finRes.bankTransactions);
+      setExpenditures(expRes);
 
       if (invRes.warehouses[0]) setPoWhId((p) => p || invRes.warehouses[0].id);
       if (drinksRes[0]) setPoProductId((p) => p || drinksRes[0].id);
@@ -259,11 +267,12 @@ export default function FinanceDashboard() {
         movements,
         bankAccounts,
         bankTransactions,
+        expenditures,
         drinks,
         dateFrom: repFrom || undefined,
         dateTo: repTo || undefined,
       }),
-    [sales, creditNotes, purchaseOrders, stock, movements, bankAccounts, bankTransactions, drinks, repFrom, repTo]
+    [sales, creditNotes, purchaseOrders, stock, movements, bankAccounts, bankTransactions, expenditures, drinks, repFrom, repTo]
   );
 
   const salesRepOptions = useMemo(() => {
@@ -286,6 +295,17 @@ export default function FinanceDashboard() {
       const dStr = (s.sale_date || s.created_at || "").slice(0, 10);
       if (invFrom && dStr < invFrom) return false;
       if (invTo && dStr > invTo) return false;
+      if (invAgingBucket !== "ALL") {
+        const tot = Number(s.total_amount || 0);
+        const pd = Number(s.amount_paid || 0);
+        const bal = Math.max(0, Number(s.balance ?? tot - pd));
+        if (bal <= 0) return false;
+        const ageDays = Math.floor((Date.now() - new Date(`${dStr}T12:00:00`).getTime()) / 86400000);
+        if (invAgingBucket === "0-30" && ageDays > 30) return false;
+        if (invAgingBucket === "31-60" && (ageDays < 31 || ageDays > 60)) return false;
+        if (invAgingBucket === "61-90" && (ageDays < 61 || ageDays > 90)) return false;
+        if (invAgingBucket === "90+" && ageDays <= 90) return false;
+      }
       if (!q) return true;
       return (
         (s.reference || "").toLowerCase().includes(q) ||
@@ -294,7 +314,7 @@ export default function FinanceDashboard() {
         (s.staff || "").toLowerCase().includes(q)
       );
     });
-  }, [sales, invSearch, invStatus, invRep, invFrom, invTo]);
+  }, [sales, invSearch, invStatus, invRep, invFrom, invTo, invAgingBucket]);
 
   const invoiceTotals = useMemo(() => {
     return filteredInvoices.reduce(
@@ -486,10 +506,24 @@ export default function FinanceDashboard() {
             txnType = rawStr.includes("-") || tVal.includes("debit") || tVal.includes("out") ? "debit" : "credit";
           }
           if (amount <= 0) continue;
-          const rawDate = dateIdx >= 0 ? cols[dateIdx] : "";
-          const isoDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
-            ? rawDate.slice(0, 10)
-            : new Date().toISOString().slice(0, 10);
+          const rawDate = (dateIdx >= 0 ? cols[dateIdx] : "").trim();
+          const parseBankDate = (d: string): string => {
+            if (/^\d{4}-\d{2}-\d{2}/.test(d)) return d.slice(0, 10);
+            const dmy = d.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+            if (dmy) {
+              const [, dd, mm, yyyy] = dmy;
+              return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+            }
+            const dMonY = d.match(/^(\d{1,2})[\s-]([A-Za-z]{3,})[\s-](\d{4})$/);
+            if (dMonY) {
+              const parsedDate = new Date(`${dMonY[1]} ${dMonY[2]} ${dMonY[3]}`);
+              if (!Number.isNaN(parsedDate.getTime())) return parsedDate.toISOString().slice(0, 10);
+            }
+            const fallback = new Date(d);
+            if (!Number.isNaN(fallback.getTime())) return fallback.toISOString().slice(0, 10);
+            return new Date().toISOString().slice(0, 10);
+          };
+          const isoDate = parseBankDate(rawDate);
           parsed.push({
             txnDate: isoDate,
             description: (descIdx >= 0 ? cols[descIdx] : cols[1]) || "Imported transaction",
@@ -499,10 +533,31 @@ export default function FinanceDashboard() {
             category: catIdx >= 0 ? cols[catIdx] || "Imported" : "Imported",
           });
         }
-        setUploadedRows(parsed);
+
+        // Duplicate detection against existing transactions for the target bank account
+        const targetId = uploadBankId || selectedBankAccount?.id || bankAccounts[0]?.id;
+        const existingKeys = new Set(
+          bankTransactions
+            .filter((t) => !targetId || t.bankAccountId === targetId)
+            .map((t) => `${t.txnDate}|${t.txnType}|${Number(t.amount).toFixed(2)}|${(t.referenceNo || t.description || "").trim().toLowerCase()}`)
+        );
+        const uniqueRows: typeof parsed = [];
+        let skippedDupes = 0;
+        for (const r of parsed) {
+          const key = `${r.txnDate}|${r.txnType}|${Number(r.amount).toFixed(2)}|${(r.referenceNo || r.description || "").trim().toLowerCase()}`;
+          if (existingKeys.has(key)) {
+            skippedDupes += 1;
+          } else {
+            existingKeys.add(key);
+            uniqueRows.push(r);
+          }
+        }
+        setUploadedRows(uniqueRows);
         setUploadNotice(
-          parsed.length > 0
-            ? `Parsed ${parsed.length} transaction(s) from ${file.name}. Review and click Import to save.`
+          uniqueRows.length > 0
+            ? `Parsed ${uniqueRows.length} new transaction(s) from ${file.name}${skippedDupes > 0 ? ` (skipped ${skippedDupes} duplicate${skippedDupes === 1 ? "" : "s"})` : ""}. Review and click Import to save.`
+            : skippedDupes > 0
+            ? `All ${skippedDupes} transaction(s) in ${file.name} already exist — no duplicates imported.`
             : `No valid numeric transactions found in ${file.name}. Expected columns: Date, Description, Amount (or Debit/Credit).`
         );
       };
@@ -981,12 +1036,41 @@ export default function FinanceDashboard() {
       {/* ── INVOICING ── */}
       {tab === "invoicing" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          {/* AR Aging Schedule */}
+          {/* Clickable AR Aging Schedule */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 12 }}>
-            <KpiCard label="Current (0–30d)" value={fmtN(arAging.bucket0to30)} sub="Within payment terms" />
-            <KpiCard label="31–60 Days" value={fmtN(arAging.bucket31to60)} sub="Follow up recommended" />
-            <KpiCard label="61–90 Days" value={fmtN(arAging.bucket61to90)} sub="Escalation needed" />
-            <KpiCard label="90+ Days Overdue" value={fmtN(arAging.bucketOver90)} sub={`${arAging.overdueCount} overdue invoice(s)`} />
+            {(
+              [
+                { key: "0-30", label: "Current (0–30d)", val: fmtN(arAging.bucket0to30), sub: "Within payment terms" },
+                { key: "31-60", label: "31–60 Days", val: fmtN(arAging.bucket31to60), sub: "Follow up recommended" },
+                { key: "61-90", label: "61–90 Days", val: fmtN(arAging.bucket61to90), sub: "Escalation needed" },
+                { key: "90+", label: "90+ Days Overdue", val: fmtN(arAging.bucketOver90), sub: `${arAging.overdueCount} overdue invoice(s)` },
+              ] as const
+            ).map((b) => {
+              const active = invAgingBucket === b.key;
+              return (
+                <button
+                  key={b.key}
+                  type="button"
+                  onClick={() => {
+                    const next = active ? "ALL" : b.key;
+                    setInvAgingBucket(next);
+                    setInvPage(1);
+                    setShowInvoices(true);
+                  }}
+                  style={{
+                    textAlign: "left",
+                    border: active ? "2px solid #0284c7" : "1px solid transparent",
+                    borderRadius: 14,
+                    padding: 0,
+                    background: "transparent",
+                    cursor: "pointer",
+                  }}
+                  title="Click to filter invoices in this aging bucket"
+                >
+                  <KpiCard label={b.label} value={b.val} sub={active ? "Active filter • click to clear" : b.sub} />
+                </button>
+              );
+            })}
           </div>
 
           <section style={cardStyle}>
@@ -1005,6 +1089,7 @@ export default function FinanceDashboard() {
                     setInvRep("ALL");
                     setInvFrom("");
                     setInvTo("");
+                    setInvAgingBucket("ALL");
                     setInvPage(1);
                     setShowInvoices(false);
                   }}
@@ -1377,10 +1462,11 @@ export default function FinanceDashboard() {
             <p style={sectionSub}>Process returns, pricing adjustments, or rebates for outlets.</p>
             <form onSubmit={handleCreateCN} style={formGrid}>
               <Field label="Outlet *">
-                <select required value={cnOutletId} onChange={(e) => setCnOutletId(e.target.value)} style={inputStyle}>
-                  <option value="">— Select outlet —</option>
-                  {outlets.slice().sort((a, b) => a.name.localeCompare(b.name)).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                </select>
+                <SearchableOutletSelect
+                  value={cnOutletId}
+                  outlets={outlets}
+                  onChange={setCnOutletId}
+                />
               </Field>
               <Field label="Sale / Invoice Ref (Optional)">
                 <input value={cnRef} onChange={(e) => setCnRef(e.target.value)} placeholder="e.g. SALE-12345" style={inputStyle} />
@@ -2181,6 +2267,167 @@ function SearchableRepSelect({
             {filtered.length === 0 && (
               <div style={{ padding: "12px", fontSize: 12, color: "#94a3b8", textAlign: "center" }}>
                 No matches for "{query}"
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SearchableOutletSelect({
+  value,
+  outlets,
+  onChange,
+}: {
+  value: string;
+  outlets: Outlet[];
+  onChange: (val: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      setTimeout(() => inputRef.current?.focus(), 0);
+    } else {
+      setQuery("");
+    }
+  }, [open]);
+
+  const sortedOutlets = useMemo(
+    () => outlets.slice().sort((a, b) => a.name.localeCompare(b.name)),
+    [outlets]
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sortedOutlets;
+    return sortedOutlets.filter((o) =>
+      `${o.name} ${o.state || ""} ${o.region || ""}`.toLowerCase().includes(q)
+    );
+  }, [sortedOutlets, query]);
+
+  const selectedLabel = useMemo(() => {
+    if (!value) return "— Select outlet —";
+    return outlets.find((o) => o.id === value)?.name || "— Select outlet —";
+  }, [value, outlets]);
+
+  return (
+    <div ref={containerRef} style={{ position: "relative", width: "100%" }}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-label="Select outlet"
+        aria-expanded={open}
+        style={{
+          ...inputStyle,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          cursor: "pointer",
+          textAlign: "left",
+          background: "#ffffff",
+          width: "100%",
+        }}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: value ? 600 : 400, color: value ? "#0f172a" : "#64748b" }}>
+          {selectedLabel}
+        </span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, color: "#64748b" }}>
+          {value && (
+            <span
+              role="button"
+              tabIndex={0}
+              title="Clear outlet"
+              onClick={(e) => {
+                e.stopPropagation();
+                onChange("");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.stopPropagation();
+                  onChange("");
+                }
+              }}
+              style={{ display: "inline-flex", padding: 2, borderRadius: 4, color: "#64748b" }}
+            >
+              <X size={13} />
+            </span>
+          )}
+          <span style={{ fontSize: 10 }}>▾</span>
+        </span>
+      </button>
+
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 4px)",
+            left: 0,
+            minWidth: 260,
+            width: "100%",
+            background: "#ffffff",
+            border: "1px solid #cbd5e1",
+            borderRadius: 10,
+            boxShadow: "0 12px 28px rgba(15, 23, 42, 0.14)",
+            zIndex: 50,
+            overflow: "hidden",
+          }}
+        >
+          <div style={{ padding: 8, borderBottom: "1px solid #f1f5f9", position: "relative" }}>
+            <Search size={13} style={{ position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)", color: "#94a3b8" }} />
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search outlet name or region..."
+              style={{ ...inputStyle, paddingLeft: 28, paddingTop: 6, paddingBottom: 6, fontSize: 12.5 }}
+            />
+          </div>
+          <div style={{ maxHeight: 230, overflowY: "auto" }}>
+            {filtered.map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                onClick={() => {
+                  onChange(o.id);
+                  setOpen(false);
+                }}
+                style={{
+                  width: "100%",
+                  textAlign: "left",
+                  padding: "8px 12px",
+                  border: 0,
+                  background: value === o.id ? "#ecfdf5" : "#ffffff",
+                  color: value === o.id ? "#065f46" : "#0f172a",
+                  fontWeight: value === o.id ? 700 : 500,
+                  fontSize: 12.5,
+                  cursor: "pointer",
+                }}
+              >
+                {o.name}
+                {o.state ? <span style={{ color: "#64748b", fontWeight: 400 }}> — {o.state}</span> : null}
+              </button>
+            ))}
+            {filtered.length === 0 && (
+              <div style={{ padding: "12px", fontSize: 12, color: "#94a3b8", textAlign: "center" }}>
+                No outlets match "{query}"
               </div>
             )}
           </div>
